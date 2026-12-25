@@ -120,7 +120,7 @@ final class PlayerSession: ObservableObject {
                 try Task.checkCancellation()
                 guard let address = self.address else { return }
                 self.clock.position = start
-                self.engine.load(address, start: start)
+                self.engine.load(address, start: start, languages: self.settings.audioLanguages)
                 self.phase = .playing
                 self.updateNowPlaying()
                 self.loadExtras(ref)

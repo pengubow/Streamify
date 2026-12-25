@@ -58,6 +58,8 @@ enum MPVEvent: Sendable {
     case loaded
     /// Playback has started or picked up again after a seek, with a picture ready.
     case restarted
+    /// There was no sound left to give to the device.
+    case soundRanDry
     case failed(String)
 }
 
@@ -168,7 +170,10 @@ final class MPVHandle: @unchecked Sendable {
                 }
             case EventID.log:
                 if let log = event.pointee.data?.assumingMemoryBound(to: RawLog.self).pointee, let prefix = log.prefix, let text = log.text {
-                    AppLog.write("mpv/\(String(cString: prefix)): \(String(cString: text).trimmingCharacters(in: .whitespacesAndNewlines))")
+                    let message = String(cString: text).trimmingCharacters(in: .whitespacesAndNewlines)
+                    AppLog.write("mpv/\(String(cString: prefix)): \(message)")
+                    // mpv only says this in its log.
+                    if message.hasPrefix("Audio device underrun") { events.append(.soundRanDry) }
                 }
             default:
                 break

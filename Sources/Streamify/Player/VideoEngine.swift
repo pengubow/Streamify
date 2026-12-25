@@ -30,13 +30,14 @@ final class VideoEngine: NSObject {
     private(set) var state = State() { didSet { if state != oldValue { onState?(state) } } }
 
     private var mpv: MPVHandle?
-    private var pending: (address: String, start: Double)?
+    private var pending: (address: String, start: Double, languages: [String])?
     private var acceptsAnyShape = false
     private var isIdle = true
     private var isSeeking = false
     /// Where the last seek goes. Until it arrives, positions from an earlier one are ignored, so quick skips add up.
     private var seekTarget: (position: Double, deadline: Date)?
     private var isWaitingForData = false
+    private var hasSoundRunDry = false
     private var hasStarted = false
     private var gamma = "", primaries = "", peak = 0.0, dolbyProfile = 0.0
     private var range: (isHDR: Bool, isDolbyVision: Bool)?
@@ -83,9 +84,11 @@ final class VideoEngine: NSObject {
 
     // Loading
 
-    func load(_ address: String, start: Double) {
-        pending = (address, start)
+    /// `languages` are the wanted ones for the sound, the most wanted one first.
+    func load(_ address: String, start: Double, languages: [String]) {
+        pending = (address, start, languages)
         hasStarted = false
+        hasSoundRunDry = false
         (gamma, primaries, peak, dolbyProfile, range) = ("", "", 0, 0, nil)
         (width, height) = (0, 0)
         seekTarget = nil
@@ -116,6 +119,8 @@ final class VideoEngine: NSObject {
             return
         }
         mpv.set("pause", state.isPlaying ? "no" : "yes")
+        // Picked before the start, so no other language is heard first.
+        mpv.set("alang", pending.languages.joined(separator: ","))
         mpv.command("loadfile", pending.address, "replace", "-1", "start=\(String(format: "%.3f", max(0, pending.start)))")
     }
 
@@ -132,6 +137,8 @@ final class VideoEngine: NSObject {
             ("cache", "yes"), ("demuxer-readahead-secs", "60"), ("demuxer-max-bytes", "100663296"), ("demuxer-max-back-bytes", "33554432"),
             // Stops to fill up instead of stuttering when the data runs dry.
             ("cache-pause", "yes"), ("cache-pause-wait", "2"),
+            // The same before the start and after seeking, so sound and picture begin together.
+            ("cache-pause-initial", "yes"),
             ("keep-open", "yes"), ("pause", "yes"), ("config", "no"), ("input-default-bindings", "no")
         ]
         let handle = MPVHandle(window: surface.videoLayer, options: options) { [weak self] events in
@@ -224,7 +231,12 @@ final class VideoEngine: NSObject {
             switch event {
             case .flag("pause", let isPaused):
                 if case .none = absence, pending == nil { next.isPlaying = !isPaused }
-            case .flag("paused-for-cache", let value): isWaitingForData = value
+            case .flag("paused-for-cache", let value):
+                isWaitingForData = value
+                if value { clearOldSound() }
+            case .soundRanDry:
+                hasSoundRunDry = true
+                if isWaitingForData { clearOldSound() }
             case .flag("core-idle", let value): isIdle = value
             case .flag("seeking", let value): isSeeking = value
             case .flag("eof-reached", let value): next.hasEnded = value && hasStarted
@@ -243,6 +255,7 @@ final class VideoEngine: NSObject {
             case .loaded: hasNewTracks = true
             case .restarted:
                 isSeeking = false
+                hasSoundRunDry = false
                 state = next
                 started()
                 next = state
@@ -289,6 +302,14 @@ final class VideoEngine: NSObject {
     }
 
     // Sound
+
+    /// After waiting for data, mpv puts new sound on top of what the device still has, and it runs ahead of the picture.
+    /// Seeking to the same spot clears the device. It costs no time, because the data is missing anyway.
+    private func clearOldSound() {
+        guard hasSoundRunDry, hasStarted, !isSeeking else { return }
+        hasSoundRunDry = false
+        mpv?.command("seek", "0", "relative+exact")
+    }
 
     /// Call when iOS gives the sound to something else, like a call or another app.
     func soundWasTaken() { mayHaveLostSound = true }
