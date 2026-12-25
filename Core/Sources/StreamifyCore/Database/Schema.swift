@@ -75,6 +75,12 @@ enum Schema {
                 t.column("stream", .text)
             }
 
+            // Titles taken off Continue Watching. Watching one again brings it back.
+            try db.create(table: "hidden") { t in
+                t.primaryKey("titleId", .text).references("title", onDelete: .cascade)
+                t.column("hiddenAt", .datetime).notNull()
+            }
+
             // Everything downloaded: videos, and the separate audio and subtitle files 1.x made.
             try db.create(table: "file") { t in
                 t.primaryKey("id", .text)

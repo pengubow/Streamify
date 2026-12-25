@@ -76,6 +76,8 @@ enum Queries {
             SELECT progress.* FROM progress
             JOIN (SELECT titleId, MAX(watchedAt) AS last FROM progress GROUP BY titleId) AS newest
             ON newest.titleId = progress.titleId AND newest.last = progress.watchedAt
+            LEFT JOIN hidden ON hidden.titleId = progress.titleId
+            WHERE hidden.hiddenAt IS NULL OR hidden.hiddenAt < progress.watchedAt
             ORDER BY progress.watchedAt DESC
             """)
         var items: [ContinueItem] = []

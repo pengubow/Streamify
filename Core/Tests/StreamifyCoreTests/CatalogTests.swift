@@ -174,6 +174,22 @@ final class FakeTMDB: @unchecked Sendable {
         #expect(await tmdb.client().check("k") == .unknown)
     }
 
+    @Test func hiddenTitlesComeBackWhenWatched() async throws {
+        let db = try AppDatabase.inMemory()
+        try await db.saveDetails(show, seasons: [Season(titleId: show.id, number: 1, episodeCount: 2)], episodes: [1: (1...2).map { Episode(titleId: show.id, season: 1, number: $0) }])
+        #expect(try await db.upNext(in: show.id)?.number == 1)
+        let ref = MediaRef(titleId: show.id, season: 1, episode: 1)
+        try await db.saveProgress(Progress(ref: ref, position: 5, duration: 10, watchedAt: Date(timeIntervalSince1970: 1000)))
+        #expect(try await db.continueWatching().count == 1)
+        try await db.hideFromContinueWatching(show.id, now: Date(timeIntervalSince1970: 2000))
+        #expect(try await db.continueWatching().isEmpty)
+        #expect(try await db.progress(for: ref)?.position == 5)
+        try await db.saveProgress(Progress(ref: ref, position: 6, duration: 10, watchedAt: Date(timeIntervalSince1970: 3000)))
+        #expect(try await db.continueWatching().count == 1)
+        try await db.setFinished(true, for: ref)
+        #expect(try await db.upNext(in: show.id)?.number == 2)
+    }
+
     @Test func nextEpisodeCrossesSeasons() async throws {
         let db = try AppDatabase.inMemory()
         let seasons = (0...2).map { Season(titleId: show.id, number: $0, episodeCount: 2) }

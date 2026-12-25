@@ -78,6 +78,18 @@ extension AppDatabase {
         }
     }
 
+    /// The episode the Play button should start: the one being watched, the one after it, or the first.
+    public func upNext(in titleId: String) async throws -> Episode? {
+        try await writer.read { db in
+            let last = try Progress.filter(Column("titleId") == titleId).order(Column("watchedAt").desc).fetchOne(db)
+            if let last {
+                if !last.isFinished, let episode = try Queries.episode(db, ref: last.ref) { return episode }
+                if let next = try Queries.nextEpisode(db, after: last.ref) { return next }
+            }
+            return try Episode.fetchOne(db, sql: "SELECT * FROM episode WHERE titleId = ? AND season > 0 ORDER BY season, number LIMIT 1", arguments: [titleId])
+        }
+    }
+
     public func nextEpisode(after ref: MediaRef) async throws -> Episode? {
         try await writer.read { try Queries.nextEpisode($0, after: ref) }
     }
@@ -136,6 +148,20 @@ extension AppDatabase {
 
     public func clearProgress(ofTitle titleId: String) async throws {
         _ = try await writer.write { try Progress.filter(Column("titleId") == titleId).deleteAll($0) }
+    }
+
+    /// Takes a title off Continue Watching without forgetting what was watched.
+    public func hideFromContinueWatching(_ titleId: String, now: Date = Date()) async throws {
+        try await writer.write { try Hidden(titleId: titleId, hiddenAt: now).save($0) }
+    }
+
+    public func setFinished(_ isFinished: Bool, for ref: MediaRef, now: Date = Date()) async throws {
+        try await writer.write { db in
+            var row = try Progress.fetchOne(db, key: ref.key) ?? Progress(ref: ref, position: 0, duration: 0, watchedAt: now)
+            row.isFinished = isFinished
+            row.position = isFinished ? row.duration : 0
+            try row.save(db)
+        }
     }
 
     public func continueWatching(limit: Int = 20) async throws -> [ContinueItem] {

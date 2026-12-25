@@ -43,6 +43,19 @@ public actor StreamFinder {
         return result
     }
 
+    /// The stream that Play would start with.
+    public func best(for ref: MediaRef, preferredQuality: String? = nil) async throws -> StreamOption {
+        guard let first = try await candidates(for: ref, preferredQuality: preferredQuality).first else { throw StreamError.nothingFound }
+        return first
+    }
+
+    private func candidates(for ref: MediaRef, preferredQuality: String?) async throws -> [StreamOption] {
+        let last = try await database.progress(for: ref)?.stream
+        // The next episode should look like the one before it.
+        let usual = try await database.progress(ofTitle: ref.titleId).lazy.compactMap { $0.stream?.quality }.first
+        return Self.ranked(try await options(for: ref), last: last, quality: last?.quality ?? usual ?? preferredQuality)
+    }
+
     /// Opens a stream for playing. Tries the next one right away when one turns out not to work.
     public func open(
         _ ref: MediaRef, chosen: StreamOption? = nil, preferredQuality: String? = nil, cache: URL, options transferOptions: Transfer.Options = .init()
@@ -51,10 +64,7 @@ public actor StreamFinder {
         if let chosen {
             candidates = [chosen]
         } else {
-            let last = try await database.progress(for: ref)?.stream
-            // The next episode should look like the one before it.
-            let usual = try await database.progress(ofTitle: ref.titleId).lazy.compactMap { $0.stream?.quality }.first
-            candidates = Array(Self.ranked(try await options(for: ref), last: last, quality: preferredQuality ?? last?.quality ?? usual).prefix(5))
+            candidates = Array(try await self.candidates(for: ref, preferredQuality: preferredQuality).prefix(5))
         }
         guard !candidates.isEmpty else { throw StreamError.nothingFound }
         var reason = ""

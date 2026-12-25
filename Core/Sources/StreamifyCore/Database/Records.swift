@@ -259,6 +259,11 @@ public struct Download: Record, Identifiable, Hashable {
     }
 }
 
+struct Hidden: Record {
+    var titleId: String
+    var hiddenAt: Date
+}
+
 struct FeedItem: Record {
     var feed: String
     var position: Int
