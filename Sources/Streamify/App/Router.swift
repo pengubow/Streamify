@@ -60,7 +60,7 @@ final class Router: ObservableObject {
 
     /// Shows the versions of a movie or episode and downloads the picked one.
     func download(_ ref: MediaRef, name: String) {
-        picking = VersionRequest(ref: ref, name: name) { [downloads] in downloads.start(ref, stream: $0) }
+        picking = VersionRequest(ref: ref, name: name, isForDownload: true) { [downloads] in downloads.start(ref, stream: $0) }
     }
 
     /// `saved` is the ID of a certain download, and `stream` a version that was picked by hand.

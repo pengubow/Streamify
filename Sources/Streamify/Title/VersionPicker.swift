@@ -5,6 +5,8 @@ struct VersionRequest: Identifiable {
     let ref: MediaRef
     let name: String
     var current: StreamOption?
+    /// Picking a version downloads it, and doesn't choose what Play starts.
+    var isForDownload = false
     let onPick: (StreamOption) -> Void
 
     var id: String { ref.key }
@@ -25,7 +27,7 @@ struct VersionPicker: View {
             } else if options.isEmpty {
                 ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.top, 80)
             } else {
-                VersionGroups(options: options, ref: request.ref, current: request.current?.url, inset: Metrics.edge, isRangeLast: true) { option in
+                VersionGroups(options: options, ref: request.ref, current: request.current?.url, inset: Metrics.edge, isRangeLast: true, isForDownload: request.isForDownload) { option in
                     request.onPick(option)
                     dismiss()
                 }
@@ -53,6 +55,7 @@ struct VersionGroups: View {
     let inset: CGFloat
     /// Puts HDR or Dolby Vision at the end of the line, and not after the size.
     var isRangeLast = false
+    var isForDownload = false
     let onPick: (StreamOption) -> Void
     @State private var open: Set<String>?
 
@@ -86,30 +89,51 @@ struct VersionGroups: View {
 
     private func row(_ option: StreamOption) -> some View {
         HStack(spacing: 4) {
-            Button {
-                Haptic.tap()
-                onPick(option)
-            } label: {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(option.details(isRangeLast: isRangeLast)).font(.system(size: 16, weight: option.url == current ? .bold : .medium))
-                        Text(option.releaseName).font(.system(size: 13)).foregroundStyle(Color.dim).lineLimit(2)
-                    }
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    // Not a check mark, because that means downloaded here.
-                    if option.url == current { Image(systemName: "play.fill").font(.system(size: 13)) }
-                }
-                .padding(.vertical, 9)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(option.url == current ? .isSelected : [])
+            VersionRow(option: option, ref: ref, isCurrent: option.url == current, isRangeLast: isRangeLast, isForDownload: isForDownload) { onPick(option) }
             VersionDownloadButton(option: option, ref: ref)
         }
         .padding(.leading, inset)
         // The icon lines up with the arrow of the heading.
         .padding(.trailing, max(0, inset - 13))
+    }
+}
+
+private struct VersionRow: View {
+    let option: StreamOption
+    let ref: MediaRef
+    let isCurrent: Bool
+    let isRangeLast: Bool
+    let isForDownload: Bool
+    let onPick: () -> Void
+    @EnvironmentObject private var downloads: DownloadsModel
+
+    var body: some View {
+        if isForDownload, let version = downloads.version(option, of: ref) {
+            // It is already here, so the row offers the same as the check mark next to it.
+            Menu { VersionActions(version: version) } label: { text }
+        } else {
+            Button {
+                Haptic.tap()
+                onPick()
+            } label: { text }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isCurrent ? .isSelected : [])
+        }
+    }
+
+    private var text: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(option.details(isRangeLast: isRangeLast)).font(.system(size: 16, weight: isCurrent ? .bold : .medium)).foregroundStyle(.white)
+                Text(option.releaseName).font(.system(size: 13)).foregroundStyle(Color.dim).lineLimit(2)
+            }
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // Not a check mark, because that means downloaded here.
+            if isCurrent { Image(systemName: "play.fill").font(.system(size: 13)).foregroundStyle(.white) }
+        }
+        .padding(.vertical, 9)
+        .contentShape(Rectangle())
     }
 }
 
