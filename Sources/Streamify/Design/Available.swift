@@ -102,6 +102,12 @@ extension View {
         }
     }
 
+    /// Digits roll when the text changes. Before iOS 16 it just fades.
+    @ViewBuilder
+    func rollsDigits() -> some View {
+        if #available(iOS 16.0, *) { contentTransition(.numericText()) } else { self }
+    }
+
     @ViewBuilder
     func hidesKeyboardOnScroll() -> some View {
         if #available(iOS 16.0, *) { scrollDismissesKeyboard(.immediately) } else { self }

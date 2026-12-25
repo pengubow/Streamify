@@ -64,15 +64,42 @@ struct Prompts: ViewModifier {
 }
 
 private struct TabBar: View {
+    private static let size = CGSize(width: 98, height: 54)
+
     @ObservedObject var router: Router
-    @Namespace private var space
-    private var selection: AppTab { router.tab }
+    /// How far along the bar a sliding finger is.
+    @GestureState(resetTransaction: Transaction(animation: .stretch)) private var finger: CGFloat?
+
+    /// The tab below the finger, or else the open one.
+    private var selection: AppTab { finger.map(tab) ?? router.tab }
+
+    private func tab(at place: CGFloat) -> AppTab {
+        let index = Int((place / Self.size.width).rounded(.down))
+        return AppTab(rawValue: min(max(index, 0), AppTab.allCases.count - 1)) ?? .home
+    }
+
+    private var highlight: CGFloat {
+        guard let finger else { return CGFloat(router.tab.rawValue) * Self.size.width }
+        return min(max(finger - Self.size.width / 2, 0), CGFloat(AppTab.allCases.count - 1) * Self.size.width)
+    }
+
+    /// Slides the highlight along with the finger and opens the tab where it is let go, like the bar of iOS.
+    private var slide: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .updating($finger) { value, finger, transaction in
+                transaction.animation = .interactiveSpring(response: 0.26, dampingFraction: 0.84)
+                finger = value.location.x
+            }
+            .onEnded { value in
+                withAnimation(.stretch) { router.tab = tab(at: value.location.x) }
+            }
+    }
 
     var body: some View {
         HStack(spacing: 0) {
             ForEach(AppTab.allCases) { tab in
                 Button {
-                    guard selection == tab else {
+                    guard router.tab == tab else {
                         Haptic.tap()
                         return withAnimation(.stretch) { router.tab = tab }
                     }
@@ -88,16 +115,23 @@ private struct TabBar: View {
                         Text(tab.name).font(.system(size: 11, weight: .semibold))
                     }
                     .foregroundStyle(selection == tab ? .white : .white.opacity(0.68))
-                    .frame(width: 98, height: 54)
-                    .background {
-                        if selection == tab { Capsule().fill(.white.opacity(0.15)).matchedGeometryEffect(id: "tab", in: space) }
-                    }
+                    .frame(width: Self.size.width, height: Self.size.height)
                     .contentShape(Capsule())
                 }
                 .buttonStyle(PressStyle(hasHaptic: false))
                 .accessibilityAddTraits(selection == tab ? .isSelected : [])
             }
         }
+        .background(alignment: .leading) {
+            Capsule()
+                .fill(.white.opacity(finger == nil ? 0.15 : 0.22))
+                .frame(width: Self.size.width, height: Self.size.height)
+                .scaleEffect(finger == nil ? 1 : 1.07)
+                .offset(x: highlight)
+        }
+        // Takes over from the buttons as soon as the finger moves.
+        .highPriorityGesture(slide)
+        .onChange(of: selection) { _ in if finger != nil { Haptic.tap() } }
         .padding(5)
         .glass(darkness: GlassTone.bar)
         .padding(.bottom, 6)

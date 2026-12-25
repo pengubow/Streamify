@@ -21,6 +21,8 @@ final class VideoEngine: NSObject {
     var onTracks: (([MediaTrack]) -> Void)?
     var onSubtitle: ((String) -> Void)?
     var onHDR: ((Bool) -> Void)?
+    /// Width and height of the picture, once it is known.
+    var onSize: ((Double, Double) -> Void)?
     var onPiP: ((Bool) -> Void)?
     var onError: ((String) -> Void)?
 
@@ -32,10 +34,13 @@ final class VideoEngine: NSObject {
     private var acceptsAnyShape = false
     private var isIdle = true
     private var isSeeking = false
+    /// Where the last seek goes. Until it arrives, positions from an earlier one are ignored, so quick skips add up.
+    private var seekTarget: (position: Double, deadline: Date)?
     private var isWaitingForData = false
     private var hasStarted = false
     private var gamma = "", primaries = "", peak = 0.0, dolbyProfile = 0.0
     private var isHDR: Bool?
+    private var width = 0.0, height = 0.0
     private var pip: AVPictureInPictureController?
     private var isPiPBusy = false
     private var observers: [NSObjectProtocol] = []
@@ -74,6 +79,8 @@ final class VideoEngine: NSObject {
         pending = (address, start)
         hasStarted = false
         (gamma, primaries, peak, dolbyProfile, isHDR) = ("", "", 0, 0, nil)
+        (width, height) = (0, 0)
+        seekTarget = nil
         state = State(isPlaying: true, position: start)
         loadIfPossible()
         // Normally the screen turns to landscape within a moment. Don't wait forever if it can't.
@@ -124,7 +131,7 @@ final class VideoEngine: NSObject {
         }
         handle?.observe(
             flags: ["pause", "paused-for-cache", "core-idle", "eof-reached", "seeking"],
-            numbers: ["duration", "time-pos", "demuxer-cache-time", "track-list/count", "video-params/aspect", "video-params/sig-peak", "current-tracks/video/dolby-vision-profile"],
+            numbers: ["duration", "time-pos", "demuxer-cache-time", "track-list/count", "video-params/aspect", "video-params/w", "video-params/h", "video-params/sig-peak", "current-tracks/video/dolby-vision-profile"],
             texts: ["sub-text", "video-params/gamma", "video-params/primaries", "aid", "sid"]
         )
         return handle
@@ -135,7 +142,7 @@ final class VideoEngine: NSObject {
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         pending = nil
-        onState = nil; onReady = nil; onTracks = nil; onSubtitle = nil; onHDR = nil; onPiP = nil; onError = nil
+        onState = nil; onReady = nil; onTracks = nil; onSubtitle = nil; onHDR = nil; onSize = nil; onPiP = nil; onError = nil
         surface.onLayout = nil
         if isPiPActive { pip?.stopPictureInPicture() }
         pip?.delegate = nil
@@ -175,6 +182,7 @@ final class VideoEngine: NSObject {
         isSeeking = true
         state.hasEnded = false
         state.position = target
+        seekTarget = (target, Date().addingTimeInterval(4))
         mpv?.command("seek", String(format: "%.3f", target), "absolute+exact")
         updateLoading()
         pip?.invalidatePlaybackState()
@@ -196,7 +204,7 @@ final class VideoEngine: NSObject {
     private func handle(_ events: [MPVEvent]) {
         guard mpv != nil else { return }
         var next = state
-        var hasNewTracks = false, hasNewColors = false
+        var hasNewTracks = false, hasNewColors = false, hasNewSize = false
         for event in events {
             switch event {
             case .flag("pause", let isPaused):
@@ -206,10 +214,12 @@ final class VideoEngine: NSObject {
             case .flag("seeking", let value): isSeeking = value
             case .flag("eof-reached", let value): next.hasEnded = value && hasStarted
             case .number("duration", let value): next.duration = max(0, value)
-            case .number("time-pos", let value): if !isSeeking { next.position = max(0, value) }
+            case .number("time-pos", let value): if !isSeeking, hasArrived(value) { next.position = max(0, value) }
             case .number("demuxer-cache-time", let value): next.bufferedTo = max(0, value)
             case .number("track-list/count", _), .text("aid", _), .text("sid", _): hasNewTracks = true
             case .number("video-params/aspect", let value): surface.aspect = value
+            case .number("video-params/w", let value): width = value; hasNewSize = true
+            case .number("video-params/h", let value): height = value; hasNewSize = true
             case .number("video-params/sig-peak", let value): peak = value; hasNewColors = true
             case .number("current-tracks/video/dolby-vision-profile", let value): dolbyProfile = value; hasNewColors = true
             case .text("video-params/gamma", let value): gamma = value; hasNewColors = true
@@ -230,7 +240,15 @@ final class VideoEngine: NSObject {
         state = next
         updateLoading()
         if hasNewColors { updateHDR() }
+        if hasNewSize, pending == nil, width > 0, height > 0 { onSize?(width, height) }
         if hasNewTracks { Task { [weak self] in if let tracks = await self?.mpv?.tracks() { self?.onTracks?(tracks) } } }
+    }
+
+    private func hasArrived(_ position: Double) -> Bool {
+        guard let seekTarget else { return true }
+        guard abs(position - seekTarget.position) < 1.5 || Date() > seekTarget.deadline else { return false }
+        self.seekTarget = nil
+        return true
     }
 
     private func updateLoading() {

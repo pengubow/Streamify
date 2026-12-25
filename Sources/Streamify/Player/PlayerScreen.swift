@@ -10,9 +10,12 @@ struct PlayerScreen: View {
 
     @State private var isShowingControls = true
     @State private var isPanelOpen = false
+    /// The panel opens where it was left.
+    @State private var panelTab = PanelTab.audio
     @State private var hiding: Task<Void, Never>?
-    @State private var skipped = 0
-    @State private var skipReset: Task<Void, Never>?
+    @State private var backPresses = 0
+    @State private var forwardPresses = 0
+    @State private var showsSpinner = true
     @State private var brightness: Double?
     @State private var brightnessAtStart: Double?
     @Environment(\.accessibilityVoiceOverEnabled) private var hasVoiceOver
@@ -25,7 +28,7 @@ struct PlayerScreen: View {
                 failure(text)
             } else {
                 controls.opacity(isShowingControls && !isPanelOpen ? 1 : 0).allowsHitTesting(isShowingControls && !isPanelOpen)
-                if session.isLoading, !isShowingControls || isPanelOpen { ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false) }
+                if showsSpinner, !isShowingControls || isPanelOpen { ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false) }
                 offer
                 panel
             }
@@ -38,6 +41,11 @@ struct PlayerScreen: View {
         .onDisappear { hiding?.cancel() }
         .onChange(of: session.isPlaying) { _ in showControls() }
         .onChange(of: session.episode) { _ in showControls() }
+        .task(id: session.isLoading) {
+            // Most skips are done before anyone needs to see a spinner.
+            if session.isLoading { try? await Task.sleep(nanoseconds: 400_000_000) }
+            if !Task.isCancelled { showsSpinner = session.isLoading }
+        }
     }
 
     // Touches
@@ -84,13 +92,7 @@ struct PlayerScreen: View {
     private func skip(_ seconds: Double) {
         Haptic.tap()
         session.skip(seconds)
-        // Quick taps add up: 10, 20, 30.
-        skipped = skipped.signum() == Int(seconds).signum() ? skipped + Int(seconds) : Int(seconds)
-        skipReset?.cancel()
-        skipReset = Task {
-            try? await Task.sleep(nanoseconds: 800_000_000)
-            if !Task.isCancelled { skipped = 0 }
-        }
+        if seconds < 0 { backPresses += 1 } else { forwardPresses += 1 }
         showControls()
     }
 
@@ -100,6 +102,7 @@ struct PlayerScreen: View {
         guard session.isPlaying, !hasVoiceOver else { return }
         hiding = Task {
             try? await Task.sleep(nanoseconds: 3_800_000_000)
+            while session.isLoading, !Task.isCancelled { try? await Task.sleep(nanoseconds: 500_000_000) }
             if !Task.isCancelled, session.isPlaying { hideControls() }
         }
     }
@@ -119,8 +122,9 @@ struct PlayerScreen: View {
     private var controls: some View {
         ZStack {
             LinearGradient(stops: [
-                .init(color: .black.opacity(0.55), location: 0), .init(color: .black.opacity(0.12), location: 0.35),
-                .init(color: .black.opacity(0.12), location: 0.55), .init(color: .black.opacity(0.65), location: 1)
+                // Dark enough in the middle for plain white symbols over a bright picture.
+                .init(color: .black.opacity(0.6), location: 0), .init(color: .black.opacity(0.38), location: 0.35),
+                .init(color: .black.opacity(0.38), location: 0.6), .init(color: .black.opacity(0.7), location: 1)
             ], startPoint: .top, endPoint: .bottom)
             .ignoresSafeArea()
             .allowsHitTesting(false)
@@ -149,11 +153,10 @@ struct PlayerScreen: View {
             .padding(.leading, 6)
             .shadow(color: .black.opacity(0.4), radius: 4)
             Spacer(minLength: 16)
-            if session.isHDR { Text("HDR").font(.system(size: 13, weight: .bold)).padding(.horizontal, 6).accessibilityLabel("HDR") }
             if session.engine.canUsePiP {
                 CircleButton(icon: session.isPiPActive ? "pip.exit" : "pip.enter", label: "Picture in picture") { session.engine.togglePiP() }
             }
-            CircleButton(icon: "slider.horizontal.3", label: "Audio, subtitles and quality") {
+            PanelButton(quality: session.quality, isHDR: session.isHDR, isConfirmed: session.isQualityConfirmed) {
                 hiding?.cancel()
                 withAnimation(.stretch) { isPanelOpen = true }
             }
@@ -161,41 +164,24 @@ struct PlayerScreen: View {
     }
 
     private var middle: some View {
-        HStack(spacing: 44) {
-            skipButton(-10, icon: "gobackward.10")
+        HStack(spacing: 48) {
+            SkipButton(seconds: -10, presses: backPresses) { skip(-10) }
             Button {
                 session.togglePlay()
                 showControls()
             } label: {
                 ZStack {
-                    if session.isLoading { ProgressView().controlSize(.large).tint(.white) } else {
-                        Image(systemName: session.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 34)).offset(x: session.isPlaying ? 0 : 3)
+                    if showsSpinner { ProgressView().controlSize(.large).tint(.white) } else {
+                        Image(systemName: session.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 48))
                     }
                 }
-                .frame(width: 80, height: 80)
-                .contentShape(Circle())
-                .glass(in: Circle())
+                .frame(width: 64, height: 64)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(PressStyle(scale: 0.92))
+            .buttonStyle(PressStyle(scale: 0.9))
             .accessibilityLabel(session.isPlaying ? "Pause" : "Play")
-            skipButton(10, icon: "goforward.10")
+            SkipButton(seconds: 10, presses: forwardPresses) { skip(10) }
         }
-    }
-
-    private func skipButton(_ seconds: Double, icon: String) -> some View {
-        let isCounting = skipped.signum() == Int(seconds).signum() && abs(skipped) > 10
-        return Button { skip(seconds) } label: {
-            ZStack {
-                if isCounting { Text(skipped > 0 ? "+\(skipped)" : "\(skipped)").font(.system(size: 18, weight: .bold)).monospacedDigit() } else {
-                    Image(systemName: icon).font(.system(size: 25, weight: .semibold))
-                }
-            }
-            .frame(width: 60, height: 60)
-            .contentShape(Circle())
-            .glass(in: Circle())
-        }
-        .buttonStyle(PressStyle(scale: 0.9, hasHaptic: false))
-        .accessibilityLabel(seconds < 0 ? "Back 10 seconds" : "Forward 10 seconds")
     }
 
     /// Skip intro and Next episode stay visible while the other controls are hidden.
@@ -246,7 +232,14 @@ struct PlayerScreen: View {
     private var panel: some View {
         HStack {
             Spacer()
-            if isPanelOpen { PlayerPanel(session: session).transition(.move(edge: .trailing).combined(with: .opacity)) }
+            if isPanelOpen {
+                PlayerPanel(session: session, tab: $panelTab) { option in
+                    // Shows the controls again, so the new quality can be seen changing.
+                    closePanel()
+                    session.choose(option)
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
         }
         .padding(.vertical, 12)
         .padding(.trailing, 8)
@@ -260,6 +253,118 @@ struct PlayerScreen: View {
             Spacer()
         }
         .background(Color.black.ignoresSafeArea())
+    }
+}
+
+/// The seconds of quick taps add up and slide out to the side, and then the 10 comes back.
+private struct SkipButton: View {
+    let seconds: Int
+    /// Goes up with every skip, also with ones from a double tap on the picture.
+    let presses: Int
+    let action: () -> Void
+    @State private var total = 0
+    @State private var isCounting = false
+    @State private var restingOpacity = 1.0
+    @State private var movingOpacity = 0.0
+    @State private var movingOffset: CGFloat = 0
+    @State private var motion: Task<Void, Never>?
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                Image(systemName: seconds < 0 ? "gobackward" : "goforward").font(.system(size: 36))
+                Text("\(abs(seconds))").offset(y: 1).opacity(restingOpacity)
+                Text("\(total)s").monospacedDigit().fixedSize().opacity(movingOpacity).offset(x: movingOffset)
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .frame(width: 56, height: 64)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle(scale: 0.9, hasHaptic: false))
+        .accessibilityLabel(seconds < 0 ? "Back 10 seconds" : "Forward 10 seconds")
+        .onChange(of: presses) { _ in animate() }
+    }
+
+    private func animate() {
+        motion?.cancel()
+        var atOnce = Transaction()
+        atOnce.disablesAnimations = true
+        withTransaction(atOnce) {
+            total = (isCounting ? total : 0) + abs(seconds)
+            isCounting = true
+            movingOpacity = 0
+            movingOffset = 0
+        }
+        withAnimation(.easeOut(duration: 0.1)) { restingOpacity = 0 }
+        motion = Task {
+            // One frame later, so it starts from the middle again and not from where the last one was.
+            guard await pause(0.017) else { return }
+            withAnimation(.easeOut(duration: 0.5)) { movingOffset = seconds < 0 ? -35 : 35 }
+            guard await pause(0.15) else { return }
+            withAnimation(.easeIn(duration: 0.1)) { movingOpacity = 1 }
+            guard await pause(0.35) else { return }
+            withAnimation(.easeOut(duration: 0.2)) { movingOpacity = 0 }
+            guard await pause(0.2) else { return }
+            isCounting = false
+            withAnimation(.easeIn(duration: 0.15)) { restingOpacity = 1 }
+        }
+    }
+
+    /// False when another tap came in the meantime.
+    private func pause(_ seconds: Double) async -> Bool {
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        return !Task.isCancelled
+    }
+}
+
+/// Opens the panel, and shows the quality of the picture next to its icon. The digits roll over to the new one after switching.
+private struct PanelButton: View {
+    private struct Look: Equatable {
+        let quality: String?
+        let isHDR: Bool
+        let isConfirmed: Bool
+    }
+
+    let quality: String?
+    let isHDR: Bool
+    /// The text is paler until the new picture is there.
+    let isConfirmed: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "slider.horizontal.3").font(.system(size: 18, weight: .semibold))
+                if let quality {
+                    HStack(spacing: 6) {
+                        Text(quality).font(.system(size: 15, weight: .semibold)).monospacedDigit().rollsDigits()
+                        if isHDR {
+                            Text("HDR")
+                                .font(.system(size: 11, weight: .heavy))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(.white, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .transition(.scale(scale: 0.5).combined(with: .opacity))
+                        }
+                    }
+                    .opacity(isConfirmed ? 1 : 0.6)
+                    .transition(.opacity)
+                }
+            }
+            .fixedSize()
+            .padding(.horizontal, 14)
+            // A circle like the others until the quality is known.
+            .frame(minWidth: 46)
+            .frame(height: 46)
+            .contentShape(Capsule())
+            .glass()
+            // Starts once the panel is out of the way.
+            .animation(.spring(response: 0.5, dampingFraction: 0.8).delay(0.2), value: Look(quality: quality, isHDR: isHDR, isConfirmed: isConfirmed))
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel("Audio, subtitles and quality")
+        .accessibilityValue([quality, isHDR ? "HDR" : nil].compactMap { $0 }.joined(separator: ", "))
     }
 }
 
@@ -342,10 +447,12 @@ private struct SeekBar: View {
     private func part(_ seconds: Double) -> Double { clock.duration > 0 ? min(max(seconds / clock.duration, 0), 1) : 0 }
 }
 
+private enum PanelTab: Hashable { case audio, subtitles, quality }
+
 private struct PlayerPanel: View {
-    private enum Tab: Hashable { case audio, subtitles, quality }
     @ObservedObject var session: PlayerSession
-    @State private var tab = Tab.audio
+    @Binding var tab: PanelTab
+    let onPick: (StreamOption) -> Void
 
     var body: some View {
         VStack(spacing: 10) {
@@ -360,7 +467,7 @@ private struct PlayerPanel: View {
                         ForEach(session.subtitles) { track in row(track.name, track.details, isOn: track.isSelected) { session.select(subtitle: track) } }
                     case .quality:
                         if session.isDownloaded { row("Downloaded", isOn: true) {} }
-                        VersionGroups(options: session.options.filter(\.isReady), current: session.stream?.url, inset: 10) { session.choose($0) }
+                        VersionGroups(options: session.options.filter(\.isReady), current: session.stream?.url, inset: 10, onPick: onPick)
                     }
                 }
             }

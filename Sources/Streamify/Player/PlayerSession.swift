@@ -40,9 +40,16 @@ final class PlayerSession: ObservableObject {
     @Published private(set) var options: [StreamOption] = []
     @Published private(set) var stream: StreamOption?
     @Published private(set) var isDownloaded = false
-    @Published private(set) var isHDR = false
+    @Published private var hasHDRPicture = false
+    /// Like `1080p`, measured from the picture itself.
+    @Published private var measuredQuality: String?
     @Published private(set) var isPiPActive = false
     @Published private(set) var offer: Offer?
+
+    /// What the release promises until the picture is there, and then what it really is.
+    var quality: String? { measuredQuality ?? stream?.quality }
+    var isHDR: Bool { measuredQuality == nil ? stream?.isHDR ?? false : hasHDRPicture }
+    var isQualityConfirmed: Bool { measuredQuality != nil }
 
     let clock = PlayerClock()
     let engine = VideoEngine()
@@ -84,6 +91,7 @@ final class PlayerSession: ObservableObject {
         work?.cancel()
         extras?.cancel()
         engine.unload()
+        measuredQuality = nil
         self.ref = ref
         phase = .finding
         isLoading = true
@@ -201,7 +209,12 @@ final class PlayerSession: ObservableObject {
         engine.onReady = { [weak self] in self?.addSeparateTracks() }
         engine.onTracks = { [weak self] tracks in self?.update(tracks) }
         engine.onSubtitle = { [weak self] text in if self?.subtitle != text { self?.subtitle = text } }
-        engine.onHDR = { [weak self] in self?.isHDR = $0 }
+        engine.onHDR = { [weak self] in self?.hasHDRPicture = $0 }
+        engine.onSize = { [weak self] width, height in
+            guard let self, self.phase == .playing else { return }
+            let name = Self.qualityName(width: width, height: height)
+            if self.measuredQuality != name { self.measuredQuality = name }
+        }
         engine.onPiP = { [weak self] in self?.isPiPActive = $0 }
         engine.onError = { [weak self] _ in self?.tryAnotherStream() }
     }
@@ -281,8 +294,9 @@ final class PlayerSession: ObservableObject {
     func togglePlay() { engine.state.isPlaying ? engine.pause() : engine.play() }
 
     func seek(to seconds: Double) {
-        clock.position = seconds
         engine.seek(to: seconds)
+        // The engine keeps it inside the video.
+        clock.position = engine.state.position
         updateNowPlaying()
     }
 
@@ -312,7 +326,17 @@ final class PlayerSession: ObservableObject {
         guard option.url != stream?.url else { return }
         let position = clock.position
         save()
+        // Shown right away. Opening it takes a moment.
+        stream = option
+        isDownloaded = false
         open(ref, chosen: option, at: position)
+    }
+
+    /// Wide movies have fewer lines than their name says, so the width counts too.
+    private static func qualityName(width: Double, height: Double) -> String {
+        let size = max(width, height * 16 / 9)
+        let names: [(from: Double, name: String)] = [(7000, "4320p"), (3000, "2160p"), (2300, "1440p"), (1700, "1080p"), (1100, "720p"), (900, "576p"), (700, "480p")]
+        return names.first { size >= $0.from }?.name ?? "\(Int(height))p"
     }
 
     func retry() {
