@@ -5,19 +5,27 @@ public actor StreamFinder {
     private let database: AppDatabase
     private let catalog: Catalog
     private let torrentio: Torrentio
+    private let languages: @Sendable () -> [String]
     private var recent: [String: (date: Date, options: [StreamOption])] = [:]
     private var running: [String: Task<[StreamOption], Error>] = [:]
 
     /// Lists stay useful for the length of a visit to a title, so Play doesn't ask twice.
     private static let listAge: TimeInterval = 10 * 60
 
-    public init(database: AppDatabase, catalog: Catalog, torrentio: Torrentio) {
+    /// `languages` gives two-letter codes, the most wanted one first.
+    public init(database: AppDatabase, catalog: Catalog, torrentio: Torrentio, languages: @escaping @Sendable () -> [String] = { [] }) {
         self.database = database
         self.catalog = catalog
         self.torrentio = torrentio
+        self.languages = languages
     }
 
+    /// Every stream, the best one first.
     public func options(for ref: MediaRef, fresh: Bool = false) async throws -> [StreamOption] {
+        StreamOption.sorted(try await list(for: ref, fresh: fresh), languages: languages())
+    }
+
+    private func list(for ref: MediaRef, fresh: Bool) async throws -> [StreamOption] {
         if !fresh, let saved = recent[ref.key], Date().timeIntervalSince(saved.date) < Self.listAge { return saved.options }
         if let task = running[ref.key] { return try await task.value }
         let task = Task {
@@ -32,7 +40,7 @@ public actor StreamFinder {
     }
 
     /// Order to try streams in: the one used last time, then others of the wanted quality,
-    /// then everything else that is ready. Torrentio already sorts by quality and seeders.
+    /// then everything else that is ready.
     static func ranked(_ options: [StreamOption], last: StreamIdentity?, quality: String?) -> [StreamOption] {
         let ready = options.filter(\.isReady)
         var result: [StreamOption] = []

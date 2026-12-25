@@ -21,6 +21,8 @@ public struct StreamOption: Hashable, Sendable, Identifiable {
     /// The debrid service already has the file, so it starts right away.
     public let isReady: Bool
     public let releaseName: String
+    /// Two-letter codes of the languages that the release mentions.
+    public let languages: [String]
     public let subtitles: [OnlineSubtitle]
 
     public var id: String { url }
@@ -103,6 +105,7 @@ public struct Torrentio: Sendable {
             isHDR: HDRText.matches(everything), isDolbyVision: HDRText.isDolbyVision(everything),
             size: size(in: details), seeders: number(after: "👤", in: details), isReady: !needsCaching,
             releaseName: release.trimmingCharacters(in: .whitespaces),
+            languages: ReleaseLanguage.find(in: [details, fileName].compactMap { $0 }.joined(separator: " ")),
             subtitles: stream.objects("subtitles").compactMap { subtitle in
                 guard let url = subtitle.string("url"), !url.isEmpty else { return nil }
                 return OnlineSubtitle(url: url, language: subtitle.string("lang", "language", "id") ?? "Unknown")

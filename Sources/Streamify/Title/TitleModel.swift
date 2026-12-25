@@ -18,7 +18,6 @@ final class TitleModel: ObservableObject {
     @Published private(set) var isInList = false
     @Published private(set) var similar: [Title] = []
     @Published private(set) var next: Episode?
-    @Published private(set) var options: [StreamOption] = []
     @Published private(set) var stream: StreamOption?
     @Published private(set) var streams = Streams.loading
     @Published private(set) var problem: String?
@@ -100,7 +99,6 @@ final class TitleModel: ObservableObject {
             guard let episode = try? await services.database.upNext(in: title.id), episode != next else { return }
             next = episode
             if season == nil { show(season: start?.season ?? episode.season) }
-            findStreams()
         }
     }
 
@@ -122,39 +120,27 @@ final class TitleModel: ObservableObject {
         }
     }
 
-    // Streams
+    // Versions of a movie
+
+    /// Set only after picking one by hand. Otherwise the player chooses, and can move on if it fails.
+    private(set) var picked: StreamOption?
 
     /// Looked up as soon as the card opens, so Play can start right away.
     private func findStreams() {
-        guard let target, services.settings.debrid != nil, foundFor != target.key else { return }
+        guard let target, services.settings.debrid != nil, streams != .ready else { return }
         streamTask?.cancel()
-        foundFor = nil
-        picked = nil
         streams = .loading
-        options = []
-        stream = nil
         streamTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let best = try await self.services.streams.best(for: target, preferredQuality: self.services.settings.quality)
-                let options = try await self.services.streams.options(for: target)
-                guard !Task.isCancelled else { return }
-                self.stream = best
-                self.options = options
+                self.stream = try await self.services.streams.best(for: target, preferredQuality: self.services.settings.quality)
                 self.streams = .ready
-                self.foundFor = target.key
             } catch {
                 guard !Task.isCancelled else { return }
                 self.streams = .failed(PlayerSession.text(for: error))
             }
         }
     }
-
-    /// What `options` belongs to.
-    private var foundFor: String?
-
-    /// Set only after picking one by hand. Otherwise the player chooses, and can move on if it fails.
-    private(set) var picked: StreamOption?
 
     func pick(_ option: StreamOption) {
         stream = option

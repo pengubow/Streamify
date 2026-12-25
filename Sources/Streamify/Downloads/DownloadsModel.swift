@@ -26,7 +26,6 @@ final class DownloadsModel: ObservableObject {
     let live = LiveDownloads()
 
     private let services: AppServices
-    private var seasonTask: Task<Void, Never>?
     private var pictureTask: Task<Void, Never>?
 
     init(services: AppServices) {
@@ -86,24 +85,6 @@ final class DownloadsModel: ObservableObject {
         let picked: StreamOption
         if let stream { picked = stream } else { picked = try await services.streams.best(for: ref, preferredQuality: services.settings.quality) }
         try await services.downloads.add(picked, for: ref)
-    }
-
-    /// Looks up one episode after the other, to be easy on Torrentio.
-    func start(_ episodes: [Episode]) {
-        let wanted = episodes.map(\.ref).filter { status(of: $0) == .none }
-        guard !wanted.isEmpty else { return }
-        Haptic.tap()
-        looking.formUnion(wanted.map(\.key))
-        let earlier = seasonTask
-        seasonTask = Task {
-            await earlier?.value
-            var missing = 0
-            for ref in wanted {
-                do { try await add(ref, nil) } catch { missing += 1 }
-                looking.remove(ref.key)
-            }
-            if missing > 0 { problem = missing == wanted.count ? "No streams found." : "\(missing) episodes have no stream yet." }
-        }
     }
 
     func pause(_ id: String) { run { try await $0.pause(id) } }

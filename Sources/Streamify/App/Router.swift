@@ -2,13 +2,6 @@ import Combine
 import StreamifyCore
 import SwiftUI
 
-struct CardRequest: Identifiable {
-    /// Also names the poster the card grows out of.
-    let id: String
-    let title: Title
-    var ref: MediaRef?
-}
-
 enum AppTab: Int, CaseIterable, Identifiable {
     case home, downloads, settings
 
@@ -21,19 +14,50 @@ enum AppTab: Int, CaseIterable, Identifiable {
 @MainActor
 final class Router: ObservableObject {
     @Published var tab = AppTab.home
-    @Published var card: CardRequest?
+    @Published private(set) var isCardOpen = false
+    /// The poster that the open card came from.
+    @Published private(set) var hiddenSource: String?
+    @Published var picking: VersionRequest?
     @Published var isSearching = false
     /// The title whose first episode is being looked up, so its Play button can show that.
     @Published private(set) var starting: String?
     @Published var problem: String?
 
+    let downloads: DownloadsModel
     private let services: AppServices
     private let player = PlayerPresenter()
 
-    init(services: AppServices) { self.services = services }
+    init(services: AppServices) {
+        self.services = services
+        downloads = DownloadsModel(services: services)
+    }
 
+    /// `source` names the poster that the card grows out of.
     func open(_ title: Title, from source: String, at ref: MediaRef? = nil) {
-        card = CardRequest(id: source, title: title, ref: ref)
+        guard !isCardOpen, let top = PlayerPresenter.topController else { return }
+        isCardOpen = true
+        let state = CardState()
+        let page = TitleCard(title: title, start: ref, state: state)
+            .modifier(Prompts(isCard: true))
+            .environmentObject(self)
+            .environmentObject(downloads)
+            .environmentObject(services)
+            .environmentObject(services.settings)
+            .foregroundStyle(.white)
+            .tint(.white)
+        let card = CardController(source: source, state: state, page: AnyView(page)) { [weak self] in
+            self?.hiddenSource = source
+        } onLand: { [weak self] in
+            self?.hiddenSource = nil
+        } onClose: { [weak self] in
+            self?.isCardOpen = false
+        }
+        top.present(card, animated: false)
+    }
+
+    /// Shows the versions of a movie or episode and downloads the picked one.
+    func download(_ ref: MediaRef, name: String) {
+        picking = VersionRequest(ref: ref, name: name) { [downloads] in downloads.start(ref, stream: $0) }
     }
 
     func play(_ title: Title, _ ref: MediaRef? = nil, stream: StreamOption? = nil) {

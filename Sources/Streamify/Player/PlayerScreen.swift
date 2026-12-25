@@ -360,9 +360,7 @@ private struct PlayerPanel: View {
                         ForEach(session.subtitles) { track in row(track.name, track.details, isOn: track.isSelected) { session.select(subtitle: track) } }
                     case .quality:
                         if session.isDownloaded { row("Downloaded", isOn: true) {} }
-                        ForEach(session.options.filter(\.isReady)) { option in
-                            row(option.label, option.releaseName, isOn: option.url == session.stream?.url) { session.choose(option) }
-                        }
+                        VersionGroups(options: session.options.filter(\.isReady), current: session.stream?.url, inset: 10) { session.choose($0) }
                     }
                 }
             }

@@ -16,6 +16,7 @@ extension Animation {
     /// The top bar and search. Eases in and out whatever the finger does.
     static var bar: Animation { isReduced ? .quick : .timingCurve(0.45, 0, 0.2, 1, duration: 0.32) }
     static var stretch: Animation { isReduced ? .quick : .spring(response: 0.42, dampingFraction: 0.86) }
+    static let tab = Animation.timingCurve(0.3, 0, 0.1, 1, duration: 0.36)
     static let quick = Animation.easeOut(duration: 0.2)
     private static var isReduced: Bool { UIAccessibility.isReduceMotionEnabled }
 }

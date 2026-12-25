@@ -292,4 +292,22 @@ func torrentioReply(_ base: String) -> [String: Any] {
         #expect(!FileManager.default.fileExists(atPath: orphan.path))
         #expect(FileManager.default.fileExists(atPath: video.path))
     }
+
+    @Test func sortsByQualityThenSizeThenLanguage() {
+        func stream(_ name: String, _ details: String, isReady: Bool = true) -> [String: Any] {
+            ["name": "[TB\(isReady ? "+" : " download")] Torrentio", "title": "\(name)\n👤 5 💾 \(details)", "url": "https://torrentio.strem.fun/x/\(name)"]
+        }
+        let data = try! JSONSerialization.data(withJSONObject: ["streams": [
+            stream("Movie.1080p.small", "2 GB"), stream("Movie.2160p.big", "60 GB"), stream("Movie.2160p.missing", "3 GB", isReady: false),
+            stream("Movie.2160p.small.ITA", "14.1 GB ⚙️ Site\n🇮🇹"), stream("Movie.2160p.small.multi", "14.6 GB ⚙️ Site\nMulti Audio / 🇬🇧 / 🇩🇪"),
+            stream("Movie.unknown", "1 GB"), stream("Movie.2160p.nosize", "")
+        ]])
+        let options = Torrentio.parse(data)
+        func names(_ languages: [String]) -> [String] { StreamOption.sorted(options, languages: languages).map { String($0.releaseName.dropFirst(6)) } }
+        let rest = ["2160p.big", "2160p.nosize", "2160p.missing", "1080p.small", "unknown"]
+        #expect(names(["de", "en"]) == ["2160p.small.multi", "2160p.small.ITA"] + rest)
+        #expect(names([]) == ["2160p.small.ITA", "2160p.small.multi"] + rest)
+        #expect(StreamOption.groups(StreamOption.sorted(options, languages: [])).map(\.quality) == ["2160p", "1080p", nil])
+        #expect(options[4].languages == ["en", "de"])
+    }
 }

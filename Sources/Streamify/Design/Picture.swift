@@ -29,6 +29,12 @@ final class ImageStore: @unchecked Sendable {
         memory.object(forKey: key(url, pixels) as NSString)
     }
 
+    /// The picture that a `Picture` with the same values is showing right now.
+    @MainActor
+    func shown(_ artwork: String?, size: Artwork.Size, length: CGFloat) -> UIImage? {
+        Artwork.url(for: artwork, size: size, contentDirectory: AppServices.contentFolder).flatMap { cached($0, pixels: Int(length * UIScreen.main.scale)) }
+    }
+
     func image(_ url: URL, pixels: Int) async -> UIImage? {
         if let image = cached(url, pixels: pixels) { return image }
         let key = key(url, pixels)

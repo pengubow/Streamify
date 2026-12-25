@@ -3,7 +3,6 @@ import SwiftUI
 
 struct DownloadsScreen: View {
     @EnvironmentObject private var downloads: DownloadsModel
-    @EnvironmentObject private var router: Router
 
     var body: some View {
         TitledScreen(title: "Downloads") {
@@ -16,9 +15,6 @@ struct DownloadsScreen: View {
                 ForEach(downloads.items) { WaitingRow(item: $0, live: downloads.live) }
                 ForEach(downloads.finished) { FinishedRow(item: $0) }
             }
-        }
-        .alert(downloads.problem ?? "", isPresented: Binding(get: { downloads.problem != nil && router.card == nil }, set: { if !$0 { downloads.problem = nil } })) {
-            Button("OK", role: .cancel) {}
         }
     }
 }
@@ -74,7 +70,7 @@ private struct Row<Details: View, Actions: View>: View {
                         .frame(width: 128, height: 72)
                         .overlay { Picture(artwork: DownloadsModel.picture(title, episode), size: .still, length: 128) }
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .zoomSource("download/\(ref.key)", radius: 12)
+                        .cardSource("download/\(ref.key)", radius: 12, artwork: DownloadsModel.picture(title, episode), size: .still, length: 128)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title.name).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                         if let label = ref.episodeLabel {

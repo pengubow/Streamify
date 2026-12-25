@@ -39,7 +39,7 @@ final class AppServices: ObservableObject {
         let keys = AppSettings.shared
         let catalog = Catalog(database: database, client: TMDBClient(key: { keys.value.tmdbKey }))
         self.catalog = catalog
-        let streams = StreamFinder(database: database, catalog: catalog, torrentio: Torrentio(account: { keys.value.debrid }))
+        let streams = StreamFinder(database: database, catalog: catalog, torrentio: Torrentio(account: { keys.value.debrid }), languages: { keys.value.languages })
         self.streams = streams
         intros = IntroDB(database: database, catalog: catalog)
         let background = BackgroundFetcher(content: content)

@@ -35,10 +35,10 @@ final class AppSettings: ObservableObject {
     }
     /// Language codes, most wanted first.
     @Published var audioLanguages: [String] {
-        didSet { defaults.set(audioLanguages, forKey: Name.audio) }
+        didSet { defaults.set(audioLanguages, forKey: Name.audio); shareKeys() }
     }
     @Published var subtitleLanguages: [String] {
-        didSet { defaults.set(subtitleLanguages, forKey: Name.subtitles) }
+        didSet { defaults.set(subtitleLanguages, forKey: Name.subtitles); shareKeys() }
     }
     /// Remembers whether subtitles were on last time.
     @Published var showsSubtitles: Bool {
@@ -74,12 +74,14 @@ final class AppSettings: ObservableObject {
         var tmdbKey = ""
         var debrid: DebridAccount?
         var connections = 8
+        /// For sorting streams: audio languages first, then subtitles.
+        var languages: [String] = []
     }
 
     nonisolated static let shared = Locked(Shared())
 
     private func shareKeys() {
-        Self.shared.value = Shared(tmdbKey: tmdbKey, debrid: debrid, connections: connections)
+        Self.shared.value = Shared(tmdbKey: tmdbKey, debrid: debrid, connections: connections, languages: audioLanguages + subtitleLanguages)
     }
 
     /// Copies the settings of 1.x. The old ones are left alone, so going back to 1.x still works.

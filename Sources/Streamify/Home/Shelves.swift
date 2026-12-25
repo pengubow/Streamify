@@ -52,37 +52,37 @@ struct PosterButton: View {
     @EnvironmentObject private var router: Router
 
     var body: some View {
-        Button {
-            if let onPick { onPick(title) } else { router.open(title, from: source) }
-        } label: {
-            Poster(title: title, width: width)
-        }
+        Button(action: open) { Poster(title: title, width: width) }
         .buttonStyle(PressStyle())
-        .zoomSource(source)
+        .cardSource(source, artwork: title.poster, length: (width ?? 130) * 1.5)
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.posterRadius, style: .continuous))
-        .contextMenu { TitleMenu(title: title, source: source, isInList: isInList) }
+        .contextMenu { TitleMenu(title: title, isInList: isInList, onInfo: open) }
+    }
+
+    private func open() {
+        if let onPick { onPick(title) } else { router.open(title, from: source) }
     }
 }
 
 /// What a long press on any poster offers.
 struct TitleMenu: View {
     let title: Title
-    let source: String
     let isInList: Bool?
     var ref: MediaRef?
+    let onInfo: () -> Void
     @EnvironmentObject private var router: Router
     @EnvironmentObject private var downloads: DownloadsModel
 
     var body: some View {
         Button { router.play(title, ref) } label: { Label("Play", systemImage: "play.fill") }
-        Button { router.open(title, from: source, at: ref) } label: { Label("Info", systemImage: "info.circle") }
+        Button(action: onInfo) { Label("Info", systemImage: "info.circle") }
         if let isInList {
             Button { router.toggleList(title, isInList: isInList) } label: {
                 Label(isInList ? "Remove from My List" : "Add to My List", systemImage: isInList ? "checkmark" : "plus")
             }
         }
         if let ref = ref ?? (title.kind == .movie ? MediaRef(titleId: title.id) : nil), downloads.status(of: ref) == .none {
-            Button { downloads.start(ref) } label: { Label("Download", systemImage: "arrow.down.to.line") }
+            Button { router.download(ref, name: ref.episodeLabel ?? title.name) } label: { Label("Download", systemImage: "arrow.down.to.line") }
         }
     }
 }
@@ -114,10 +114,10 @@ struct WatchingCard: View {
                     }
             }
             .buttonStyle(PressStyle())
-            .zoomSource(source)
+            .cardSource(source, artwork: item.title.poster)
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.posterRadius, style: .continuous))
             .contextMenu {
-                TitleMenu(title: item.title, source: source, isInList: isInList, ref: item.progress.ref)
+                TitleMenu(title: item.title, isInList: isInList, ref: item.progress.ref) { router.open(item.title, from: source, at: item.progress.ref) }
                 Button(role: .destructive) {
                     Task { try? await services.database.hideFromContinueWatching(item.title.id) }
                 } label: { Label("Remove from Continue Watching", systemImage: "xmark") }
@@ -164,10 +164,9 @@ struct FeaturedCard: View {
                 .contentShape(shape)
         }
         .buttonStyle(PressStyle(scale: 0.98))
-        .zoomSource(source, radius: 26)
         .accessibilityLabel(title.name)
         .contentShape(.contextMenuPreview, shape)
-        .contextMenu { TitleMenu(title: title, source: source, isInList: isInList) }
+        .contextMenu { TitleMenu(title: title, isInList: isInList) { router.open(title, from: source) } }
         .overlay(alignment: .bottom) {
             VStack(spacing: 12) {
                 VStack(spacing: 10) {
@@ -182,6 +181,7 @@ struct FeaturedCard: View {
             }
             .padding(18)
         }
+        .cardSource(source, radius: 26, artwork: title.cover ?? title.backdrop ?? title.poster, size: .largePoster, length: 560)
         .shadow(color: .black.opacity(0.35), radius: 22, y: 12)
         .padding(.horizontal, Metrics.edge)
     }

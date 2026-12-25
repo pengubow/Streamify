@@ -5,13 +5,10 @@ struct RootView: View {
     @EnvironmentObject private var settings: AppSettings
     @StateObject private var router: Router
     @StateObject private var home: HomeModel
-    @StateObject private var downloads: DownloadsModel
-    @Namespace private var zoom
 
     init(services: AppServices) {
         _router = StateObject(wrappedValue: Router(services: services))
         _home = StateObject(wrappedValue: HomeModel(services: services))
-        _downloads = StateObject(wrappedValue: DownloadsModel(services: services))
     }
 
     var body: some View {
@@ -26,34 +23,43 @@ struct RootView: View {
         .ignoresSafeArea(.keyboard)
         .background(Color.black.ignoresSafeArea())
         .foregroundStyle(.white)
-        .sheet(item: $router.card) { request in
-            TitleCard(request: request)
-                .environmentObject(router)
-                .environmentObject(downloads)
-                .environmentObject(settings)
-                .foregroundStyle(.white)
-                .tint(.white)
-                .preferredColorScheme(.dark)
-                .sheetStyle()
-                .zoomDestination(request.id, in: zoom)
-        }
         .fullScreenCover(isPresented: Binding(get: { !settings.isSetUp }, set: { _ in })) {
             SetupScreen().environmentObject(settings).preferredColorScheme(.dark)
         }
-        .alert(router.problem ?? "", isPresented: Binding(get: { router.problem != nil && router.card == nil }, set: { if !$0 { router.problem = nil } })) {
-            Button("OK", role: .cancel) {}
-        }
-        .environment(\.zoomNamespace, zoom)
+        .modifier(Prompts(isCard: false))
         .environmentObject(router)
-        .environmentObject(downloads)
+        .environmentObject(router.downloads)
     }
 
+    /// The new tab slides in from its side of the bar while the old one leaves the other way.
     private func page(_ tab: AppTab, @ViewBuilder content: () -> some View) -> some View {
-        content()
+        let side = CGFloat((tab.rawValue - router.tab.rawValue).signum())
+        return content()
+            .offset(x: UIAccessibility.isReduceMotionEnabled ? 0 : side * 110)
             .opacity(router.tab == tab ? 1 : 0)
+            .animation(.tab, value: router.tab)
             .allowsHitTesting(router.tab == tab)
             .accessibilityHidden(router.tab != tab)
-            .animation(.easeInOut(duration: 0.18), value: router.tab)
+    }
+}
+
+/// The version list and alerts. The main screen and the open card both have this, and only the one in front shows them.
+struct Prompts: ViewModifier {
+    let isCard: Bool
+    @EnvironmentObject private var router: Router
+    @EnvironmentObject private var downloads: DownloadsModel
+
+    private var isInFront: Bool { router.isCardOpen == isCard }
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: Binding(get: { isInFront ? router.picking : nil }, set: { router.picking = $0 })) { request in
+                VersionPicker(request: request).foregroundStyle(.white).tint(.white).preferredColorScheme(.dark).sheetStyle()
+            }
+            .alert(downloads.problem ?? router.problem ?? "", isPresented: Binding(
+                get: { isInFront && (downloads.problem != nil || router.problem != nil) },
+                set: { if !$0 { downloads.problem = nil; router.problem = nil } }
+            )) { Button("OK", role: .cancel) {} }
     }
 }
 

@@ -1,18 +1,20 @@
 import StreamifyCore
 import SwiftUI
 
-/// The tall card for a movie or show. Picking something under More Like This swaps its content.
+/// What the card for a movie or show contains. Picking something under More Like This swaps it.
 struct TitleCard: View {
-    let request: CardRequest
+    let title: Title
+    let start: MediaRef?
+    let state: CardState
     @EnvironmentObject private var services: AppServices
     @State private var replacement: Title?
 
     var body: some View {
-        let title = replacement ?? request.title
-        TitlePage(title: title, start: replacement == nil ? request.ref : nil, services: services) { other in
+        let shown = replacement ?? title
+        TitlePage(title: shown, start: replacement == nil ? start : nil, state: state, services: services) { other in
             withAnimation(.easeInOut(duration: 0.3)) { replacement = other }
         }
-        .id(title.id)
+        .id(shown.id)
         .transition(.opacity)
     }
 }
@@ -20,19 +22,19 @@ struct TitleCard: View {
 private struct TitlePage: View {
     private enum Tab: Hashable { case episodes, similar }
 
+    @ObservedObject private var state: CardState
     @StateObject private var model: TitleModel
     @StateObject private var tint = ArtworkTint()
     @EnvironmentObject private var router: Router
     @EnvironmentObject private var downloads: DownloadsModel
     @EnvironmentObject private var settings: AppSettings
-    @Environment(\.dismiss) private var dismiss
     @State private var tab = Tab.episodes
     @State private var isDescriptionOpen = false
-    @State private var isPickingStream = false
     @State private var hasScrolled = false
     private let onPick: (Title) -> Void
 
-    init(title: Title, start: MediaRef?, services: AppServices, onPick: @escaping (Title) -> Void) {
+    init(title: Title, start: MediaRef?, state: CardState, services: AppServices, onPick: @escaping (Title) -> Void) {
+        self.state = state
         _model = StateObject(wrappedValue: TitleModel(title: title, start: start, services: services))
         self.onPick = onPick
     }
@@ -42,25 +44,23 @@ private struct TitlePage: View {
             ScrollView(showsIndicators: false) {
                 LazyVStack(spacing: 0) {
                     artwork
-                    details.padding(.horizontal, Metrics.edge).padding(.top, -110)
-                    lists.padding(.top, 22)
+                    details.padding(.horizontal, Metrics.edge).padding(.top, -120)
+                    lists.padding(.top, 22).modifier(Appearing(isShown: state.isOpen, delay: 0.14))
                 }
-                .padding(.bottom, 60)
+                .padding(.bottom, 90)
                 .background(alignment: .top) { ArtworkGradient(color: tint.color) }
             }
             .onChange(of: model.episodes) { list in scrollToStart(list, reader) }
         }
-        .background(Color(white: 0.055).ignoresSafeArea())
         .overlay(alignment: .topTrailing) {
-            CircleButton(icon: "xmark", label: "Close", size: 44, iconSize: 16) { dismiss() }.padding(14)
+            CircleButton(icon: "xmark", label: "Close", size: 44, iconSize: 16) { state.close() }
+                .padding(.trailing, Metrics.edge)
+                .padding(.top, max(state.top, 20) + 4)
+                .modifier(Appearing(isShown: state.isOpen))
         }
-        .sheet(isPresented: $isPickingStream) {
-            StreamList(options: model.options, current: model.stream) { model.pick($0) }.preferredColorScheme(.dark).sheetStyle(isTall: false)
-        }
-        .alert(downloads.problem ?? router.problem ?? "", isPresented: Binding(
-            get: { downloads.problem != nil || router.problem != nil },
-            set: { if !$0 { downloads.problem = nil; router.problem = nil } }
-        )) { Button("OK", role: .cancel) {} }
+        .background(Color(white: 0.055))
+        // The card is as large as the screen. Its distance to the edges changes while it moves, and nothing in it may react to that.
+        .ignoresSafeArea()
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
         .task(id: model.title.cover ?? model.title.poster) { await tint.load(model.title.cover ?? model.title.poster ?? model.title.backdrop, size: .poster) }
@@ -68,25 +68,30 @@ private struct TitlePage: View {
 
     private var artwork: some View {
         Color.clear
-            .aspectRatio(1 / 1.02, contentMode: .fit)
+            .aspectRatio(1 / 1.2, contentMode: .fit)
             .overlay(alignment: .top) { Picture(artwork: model.title.cover ?? model.title.backdrop ?? model.title.poster, size: .largePoster, length: 600) }
             .clipped()
-            .mask(LinearGradient(stops: [.init(color: .black, location: 0.45), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
+            .mask(LinearGradient(stops: [.init(color: .black, location: 0.5), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
     }
 
     private var details: some View {
         VStack(spacing: 14) {
-            TitleLogo(title: model.title, fontSize: 32)
+            TitleLogo(title: model.title, fontSize: 32).modifier(Appearing(isShown: state.isOpen))
             Text(model.title.summary(seasons: model.seasons.filter { $0.number > 0 }.count))
                 .font(.system(size: 15, weight: .medium)).foregroundStyle(.white.opacity(0.82)).frame(height: 20)
-            buttons
-            if let progress = model.targetProgress {
-                HStack(spacing: 12) {
-                    ProgressLine(value: progress.fraction)
-                    Text(Format.left(progress.duration - progress.position)).font(.system(size: 14)).foregroundStyle(.white.opacity(0.7))
+                .modifier(Appearing(isShown: state.isOpen))
+            VStack(spacing: 14) {
+                buttons
+                if let progress = model.targetProgress {
+                    HStack(spacing: 12) {
+                        ProgressLine(value: progress.fraction)
+                        Text(Format.left(progress.duration - progress.position)).font(.system(size: 14)).foregroundStyle(.white.opacity(0.7))
+                    }
                 }
+                // Episodes offer their versions when downloading. Play picks one by itself.
+                if settings.debrid != nil, model.title.kind == .movie { version }
             }
-            if settings.debrid != nil { version }
+            .modifier(Appearing(isShown: state.isOpen, delay: 0.05))
             if !model.title.overview.isEmpty {
                 Button { withAnimation(.easeInOut(duration: 0.25)) { isDescriptionOpen.toggle() } } label: {
                     Text(model.title.overview)
@@ -96,6 +101,7 @@ private struct TitlePage: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.plain)
+                .modifier(Appearing(isShown: state.isOpen, delay: 0.1))
             }
         }
     }
@@ -108,20 +114,8 @@ private struct TitlePage: View {
             CircleButton(icon: model.isInList ? "checkmark" : "plus", label: model.isInList ? "Remove from My List" : "Add to My List", size: 50, iconSize: 20) {
                 router.toggleList(model.title, isInList: model.isInList)
             }
-            if let target = model.target {
-                if model.title.kind == .movie {
-                    DownloadButton(ref: target, stream: model.picked, hasGlass: true)
-                } else {
-                    Menu {
-                        Button { downloads.start(target, stream: model.picked) } label: { Label("Download \(target.episodeLabel ?? "")", systemImage: "arrow.down") }
-                        if let season = model.season, !model.episodes.isEmpty {
-                            Button { downloads.start(model.episodes) } label: { Label("Download season \(season)", systemImage: "square.and.arrow.down.on.square") }
-                        }
-                    } label: {
-                        CircleIcon(icon: "arrow.down.to.line", size: 50)
-                    }
-                    .accessibilityLabel("Download")
-                }
+            if model.title.kind == .movie, let target = model.target {
+                DownloadButton(ref: target, hasGlass: true) { downloads.start(target, stream: model.stream) }
             }
         }
     }
@@ -139,7 +133,10 @@ private struct TitlePage: View {
         case .failed(let text):
             Text(text).font(.system(size: 14, weight: .medium)).foregroundStyle(Color.dim).frame(height: 44)
         case .ready:
-            Button { isPickingStream = true } label: {
+            Button {
+                guard let target = model.target else { return }
+                router.picking = VersionRequest(ref: target, name: "Versions", current: model.stream) { model.pick($0) }
+            } label: {
                 HStack(spacing: 6) {
                     Text(model.stream.map(\.label) ?? "Choose a version")
                     Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold))
@@ -265,7 +262,7 @@ private struct EpisodeRow: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressStyle(scale: 0.98))
-                DownloadButton(ref: episode.ref)
+                DownloadButton(ref: episode.ref) { router.download(episode.ref, name: episode.ref.episodeLabel ?? episode.name) }
             }
             if !episode.overview.isEmpty {
                 Text(episode.overview).font(.system(size: 14)).lineSpacing(2).lineLimit(2).foregroundStyle(.white.opacity(0.7))
@@ -289,47 +286,15 @@ private struct EpisodeRow: View {
     }
 }
 
-/// Every version Torrentio found, with ones that start right away first.
-struct StreamList: View {
-    let options: [StreamOption]
-    let current: StreamOption?
-    let onPick: (StreamOption) -> Void
-    @Environment(\.dismiss) private var dismiss
+/// Fades in and moves up a little once the card has grown.
+private struct Appearing: ViewModifier {
+    let isShown: Bool
+    var delay = 0.0
 
-    var body: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(options.filter(\.isReady) + options.filter { !$0.isReady }) { option in
-                    Button {
-                        onPick(option)
-                        dismiss()
-                    } label: {
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 8) {
-                                    Text(option.label).font(.system(size: 16, weight: .semibold))
-                                    if !option.isReady { Text("Not cached").font(.system(size: 13)).foregroundStyle(Color.dim) }
-                                }
-                                Text(option.releaseName).font(.system(size: 13)).foregroundStyle(Color.dim).lineLimit(2)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            if option == current { Image(systemName: "checkmark").font(.system(size: 16, weight: .semibold)) }
-                        }
-                        .foregroundStyle(.white).padding(.horizontal, Metrics.edge).padding(.vertical, 12).contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.vertical, 24)
-        }
-        .background(Color(white: 0.055).ignoresSafeArea())
-    }
-}
-
-extension StreamOption {
-    /// Like `2160p Dolby Vision · 18.4 GB`.
-    var label: String {
-        let range = isDolbyVision ? " Dolby Vision" : isHDR ? " HDR" : ""
-        return [(quality ?? "Unknown quality") + range, size.map(Format.size)].compactMap { $0 }.joined(separator: " · ")
+    func body(content: Content) -> some View {
+        content
+            .opacity(isShown ? 1 : 0)
+            .offset(y: isShown || UIAccessibility.isReduceMotionEnabled ? 0 : 18)
+            .animation(isShown ? .easeOut(duration: 0.34).delay(delay) : .easeOut(duration: 0.12), value: isShown)
     }
 }

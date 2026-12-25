@@ -4,14 +4,14 @@ import SwiftUI
 /// One round button for every state of a download. It fills up as the download goes on.
 struct DownloadButton: View {
     let ref: MediaRef
-    var stream: StreamOption?
     var hasGlass = false
+    let start: () -> Void
     @EnvironmentObject private var downloads: DownloadsModel
 
     var body: some View {
         switch downloads.status(of: ref) {
         case .none:
-            Button { downloads.start(ref, stream: stream) } label: {
+            Button(action: start) {
                 face { if downloads.looking.contains(ref.key) { ProgressView().tint(.white) } else { icon("arrow.down.to.line") } }
             }
             .buttonStyle(PressStyle())
