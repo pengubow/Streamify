@@ -1,7 +1,7 @@
 import Foundation
 @testable import StreamifyCore
-#if canImport(CZlib)
-import CZlib
+#if canImport(CLinux)
+import CLinux
 #endif
 
 /// Builds a fake 1.x Documents folder on disk.

@@ -1,8 +1,8 @@
 import Foundation
 #if canImport(Compression)
 import Compression
-#elseif canImport(CZlib)
-import CZlib
+#elseif canImport(CLinux)
+import CLinux
 #endif
 
 /// Reads the JSON files 1.x wrote: plain `.json`, or compressed as `.json.gz` or `.json.zlib`.
@@ -79,7 +79,7 @@ enum OldFile {
         }
         return status == COMPRESSION_STATUS_END ? result : nil
     }
-    #elseif canImport(CZlib)
+    #elseif canImport(CLinux)
     private static func inflate(_ data: Data) -> Data? {
         guard !data.isEmpty else { return nil }
         var source = [UInt8](data)
@@ -96,7 +96,7 @@ enum OldFile {
                 buffer.withUnsafeMutableBufferPointer { output in
                     stream.next_out = output.baseAddress!
                     stream.avail_out = UInt32(output.count)
-                    status = CZlib.inflate(&stream, Z_NO_FLUSH)
+                    status = CLinux.inflate(&stream, Z_NO_FLUSH)
                     result.append(output.baseAddress!, count: output.count - Int(stream.avail_out))
                 }
             }

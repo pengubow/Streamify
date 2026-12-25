@@ -1,4 +1,4 @@
-module CZlib [system] {
+module CLinux [system] {
     header "shim.h"
     link "z"
     export *

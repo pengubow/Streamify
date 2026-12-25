@@ -21,9 +21,12 @@ enum StreamLink {
         return StreamIdentity(infoHash: hash, fileIndex: after.compactMap(Int.init).first, fileName: parts.last)
     }
 
-    /// Torrentio answers with a short error video from this path when the debrid service refuses.
-    static func isRefused(_ link: String) -> Bool {
-        link.lowercased().contains("/failed_")
+    /// Torrentio answers with a short error video when the debrid service can't deliver the file.
+    /// Returns that video's name, like `failed_access_v2`, or nil for a real file.
+    static func refusal(_ url: URL) -> String? {
+        let isErrorVideo = url.host?.hasSuffix("strem.fun") == true && url.path.hasPrefix("/videos/")
+        guard isErrorVideo || url.path.lowercased().contains("/failed_") else { return nil }
+        return url.deletingPathExtension().lastPathComponent
     }
 }
 
