@@ -325,6 +325,8 @@ final class VideoEngine: NSObject {
         AppLog.write("Player: new sound output")
         // mpv switches the sound of the app on again when it makes the new one.
         mpv.command("ao-reload")
+        // That drops the sound it had read ahead. Without going back to it, the picture would start in silence.
+        mpv.command("seek", "0", "relative+exact")
     }
 
     /// Notices when nothing moves after pressing play, and tries a new sound output once.
