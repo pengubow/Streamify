@@ -17,9 +17,9 @@ Intro and credits times come from [IntroDB](https://introdb.app/).
 
 ## Screenshots
 
-Home                             |  Movie card
-:-------------------------------:|:-------------------------------:
-![](screenshots/screenshot1.PNG) | ![](screenshots/screenshot2.PNG)
+Home                             |  Card                            |  Search
+:-------------------------------:|:-------------------------------:|:-------------------------------:
+![](screenshots/screenshot1.PNG) | ![](screenshots/screenshot2.PNG) | ![](screenshots/screenshot3.PNG)
 
 ## Playback
 
