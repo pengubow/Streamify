@@ -242,6 +242,9 @@ enum Format {
 
     static func size(_ bytes: Int64) -> String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
 
+    /// Like `2160p Dolby Vision`, the same for streams and downloads.
+    static func version(_ quality: String?, _ range: String?) -> String { [quality ?? "Unknown quality", range].compactMap { $0 }.joined(separator: " ") }
+
     /// Like `1:02:09` or `4:31`.
     static func clock(_ seconds: Double) -> String {
         guard seconds.isFinite else { return "0:00" }

@@ -7,9 +7,9 @@ import UIKit
 final class PlayerPresenter {
     private weak var current: PlayerController?
 
-    func present(_ session: PlayerSession) {
+    func present(_ session: PlayerSession, _ downloads: DownloadsModel) {
         guard current == nil, let top = Self.topController else { return session.close() }
-        let controller = PlayerController(session: session)
+        let controller = PlayerController(session: session, downloads: downloads)
         current = controller
         AppDelegate.isPlayerOpen = true
         top.present(controller, animated: true) { Self.turn(to: .landscapeRight, controller) }
@@ -37,11 +37,13 @@ final class PlayerPresenter {
 
 final class PlayerController: UIViewController {
     private let session: PlayerSession
+    private let downloads: DownloadsModel
     private var watcher: AnyCancellable?
     private var isClosing = false
 
-    init(session: PlayerSession) {
+    init(session: PlayerSession, downloads: DownloadsModel) {
         self.session = session
+        self.downloads = downloads
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .fullScreen
         modalTransitionStyle = .crossDissolve
@@ -59,7 +61,8 @@ final class PlayerController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .black
         let surface = session.engine.surface
-        let controls = UIHostingController(rootView: PlayerScreen(session: session, clock: session.clock) { [weak self] in self?.close() }.preferredColorScheme(.dark))
+        let screen = PlayerScreen(session: session, clock: session.clock) { [weak self] in self?.close() }
+        let controls = UIHostingController(rootView: screen.environmentObject(downloads).preferredColorScheme(.dark))
         controls.view.backgroundColor = .clear
         addChild(controls)
         for child in [surface, controls.view!] {

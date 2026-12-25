@@ -117,7 +117,7 @@ private struct TitlePage: View {
                 router.toggleList(model.title, isInList: model.isInList)
             }
             if model.title.kind == .movie, let target = model.target {
-                DownloadButton(ref: target, hasGlass: true) { downloads.start(target, stream: model.stream) }
+                DownloadButton(ref: target, name: "Versions", hasGlass: true) { downloads.start(target, stream: model.stream) }
             }
         }
     }
@@ -264,7 +264,8 @@ private struct EpisodeRow: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PressStyle(scale: 0.98))
-                DownloadButton(ref: episode.ref) { router.download(episode.ref, name: episode.ref.episodeLabel ?? episode.name) }
+                let name = episode.ref.episodeLabel ?? episode.name
+                DownloadButton(ref: episode.ref, name: name) { router.download(episode.ref, name: name) }
             }
             if !episode.overview.isEmpty {
                 Text(episode.overview).font(.system(size: 14)).lineSpacing(2).lineLimit(2).foregroundStyle(.white.opacity(0.7))

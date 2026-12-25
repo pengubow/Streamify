@@ -1,37 +1,38 @@
 import StreamifyCore
 import SwiftUI
 
-/// One round button for every state of a download. It fills up as the download goes on.
+/// One round button for the downloads of a movie or episode. It fills up as they go on.
 struct DownloadButton: View {
     let ref: MediaRef
+    /// Shown above the list of versions.
+    let name: String
     var hasGlass = false
     let start: () -> Void
     @EnvironmentObject private var downloads: DownloadsModel
+    @EnvironmentObject private var router: Router
 
     var body: some View {
-        switch downloads.status(of: ref) {
-        case .none:
+        let versions = downloads.versions(of: ref), isLooking = downloads.looking.contains(ref.key)
+        if versions.isEmpty {
             Button(action: start) {
-                face { if downloads.looking.contains(ref.key) { ProgressView().tint(.white) } else { icon("arrow.down.to.line") } }
+                face { if isLooking { ProgressView().tint(.white) } else { DownloadIcon(name: "arrow.down.to.line") } }
             }
             .buttonStyle(PressStyle())
-            .disabled(downloads.looking.contains(ref.key))
+            .disabled(isLooking)
             .accessibilityLabel("Download")
-        case .waiting(let download):
-            Menu { WaitingActions(download: download) } label: { face { Ring(download: download, live: downloads.live) } }
-                .accessibilityLabel("Downloading")
-        case .done(let file):
+        } else {
             Menu {
-                Button(role: .destructive) { downloads.delete(file) } label: { Label("Delete download", systemImage: "trash") }
+                ForEach(versions) { version in
+                    Section(version.label) { VersionActions(version: version) }
+                }
+                Section {
+                    Button { router.download(ref, name: name) } label: { Label("Download another version", systemImage: "plus") }
+                }
             } label: {
-                face { icon("checkmark") }
+                face { VersionState(versions: versions) }
             }
-            .accessibilityLabel("Downloaded")
+            .accessibilityLabel("Downloads")
         }
-    }
-
-    private func icon(_ name: String) -> some View {
-        Image(systemName: name).font(.system(size: 18, weight: .semibold))
     }
 
     @ViewBuilder
@@ -39,6 +40,60 @@ struct DownloadButton: View {
         let size: CGFloat = hasGlass ? 50 : 44
         let inside = content().foregroundStyle(.white).frame(width: size, height: size).contentShape(Circle())
         if hasGlass { inside.glass(in: Circle()) } else { inside }
+    }
+}
+
+/// The same for a single version in a list of them.
+struct VersionDownloadButton: View {
+    let option: StreamOption
+    let ref: MediaRef
+    @EnvironmentObject private var downloads: DownloadsModel
+
+    var body: some View {
+        if let version = downloads.version(option, of: ref) {
+            Menu { VersionActions(version: version) } label: { face { VersionState(versions: [version]) } }
+                .accessibilityLabel("Download of this version")
+        } else {
+            Button { downloads.start(ref, stream: option) } label: { face { DownloadIcon(name: "arrow.down.to.line") } }
+                .buttonStyle(PressStyle())
+                .accessibilityLabel("Download this version")
+        }
+    }
+
+    private func face(@ViewBuilder _ content: () -> some View) -> some View {
+        content().foregroundStyle(.white).frame(width: 44, height: 44).contentShape(Circle())
+    }
+}
+
+private struct DownloadIcon: View {
+    let name: String
+    var body: some View { Image(systemName: name).font(.system(size: 18, weight: .semibold)) }
+}
+
+/// A ring while something is still missing, and then a check mark.
+private struct VersionState: View {
+    let versions: [DownloadsModel.Version]
+    @EnvironmentObject private var downloads: DownloadsModel
+
+    var body: some View {
+        let waiting = versions.compactMap { version -> Download? in if case .waiting(let download) = version { return download } else { return nil } }
+        if let download = waiting.first(where: { $0.state == .running }) ?? waiting.first {
+            Ring(download: download, live: downloads.live)
+        } else {
+            DownloadIcon(name: "checkmark")
+        }
+    }
+}
+
+struct VersionActions: View {
+    let version: DownloadsModel.Version
+    @EnvironmentObject private var downloads: DownloadsModel
+
+    var body: some View {
+        switch version {
+        case .waiting(let download): WaitingActions(download: download)
+        case .done(let file): Button(role: .destructive) { downloads.delete(file) } label: { Label("Delete download", systemImage: "trash") }
+        }
     }
 }
 

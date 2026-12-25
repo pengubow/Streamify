@@ -178,16 +178,24 @@ public struct MediaFile: Record, Identifiable, Hashable {
     public var languageCode: String?
     public var resolution: String?
     public var isHDR: Bool
+    /// Nil when it isn't known.
+    public var isDolbyVision: Bool?
     public var isSpatial: Bool
     public var size: Int64?
     public var addedAt: Date
+    /// The version that was downloaded, or nil for files from before 2.0.2.
+    public var stream: StreamIdentity?
 
     public var ref: MediaRef { MediaRef(titleId: titleId, season: season, episode: episode) }
+    /// Like `1080p`. Names from 1.x can say more than that.
+    public var quality: String? { name.map { Quality.find(in: $0)?.name ?? $0 } }
+    public var range: String? { VideoRange.name(isHDR: isHDR, isDolbyVision: isDolbyVision == true) }
 
     public init(
         id: String = UUID().uuidString, ref: MediaRef, kind: Kind, path: String, name: String? = nil,
         language: String? = nil, languageCode: String? = nil, resolution: String? = nil,
-        isHDR: Bool = false, isSpatial: Bool = false, size: Int64? = nil, addedAt: Date = Date()
+        isHDR: Bool = false, isDolbyVision: Bool? = nil, isSpatial: Bool = false, size: Int64? = nil, addedAt: Date = Date(),
+        stream: StreamIdentity? = nil
     ) {
         self.id = id
         key = ref.key
@@ -201,9 +209,18 @@ public struct MediaFile: Record, Identifiable, Hashable {
         self.languageCode = languageCode
         self.resolution = resolution
         self.isHDR = isHDR
+        self.isDolbyVision = isDolbyVision
         self.isSpatial = isSpatial
         self.size = size
         self.addedAt = addedAt
+        self.stream = stream
+    }
+
+    /// Which of several versions to play: the one watched last, or else the one with the best quality.
+    public static func best(of files: [MediaFile], last: StreamIdentity?) -> MediaFile? {
+        if let last, let same = files.first(where: { $0.stream?.isSameFile(as: last) == true }) { return same }
+        func lines(_ file: MediaFile) -> Int { file.quality.flatMap { Int($0.dropLast()) } ?? 0 }
+        return files.max { (lines($0), $0.addedAt) < (lines($1), $1.addedAt) }
     }
 }
 
@@ -224,6 +241,8 @@ public struct Download: Record, Identifiable, Hashable {
     public var stream: StreamIdentity
     public var resolution: String?
     public var isHDR: Bool
+    /// Nil for downloads from before 2.0.2.
+    public var isDolbyVision: Bool?
     /// Where the finished file goes, relative to the Content folder.
     public var path: String
     public var totalBytes: Int64?
@@ -235,6 +254,9 @@ public struct Download: Record, Identifiable, Hashable {
     public var queuedAt: Date
 
     public var ref: MediaRef { MediaRef(titleId: titleId, season: season, episode: episode) }
+    public var range: String? {
+        VideoRange.name(isHDR: isHDR, isDolbyVision: isDolbyVision ?? HDRText.isDolbyVision(stream.fileName ?? ""))
+    }
     public var fraction: Double {
         guard let totalBytes, totalBytes > 0 else { return 0 }
         return min(Double(receivedBytes) / Double(totalBytes), 1)
@@ -242,7 +264,7 @@ public struct Download: Record, Identifiable, Hashable {
 
     public init(
         id: String = UUID().uuidString, ref: MediaRef, state: State = .queued, url: String?, stream: StreamIdentity,
-        resolution: String? = nil, isHDR: Bool = false, path: String, queuedAt: Date = Date()
+        resolution: String? = nil, isHDR: Bool = false, isDolbyVision: Bool? = nil, path: String, queuedAt: Date = Date()
     ) {
         self.id = id
         key = ref.key
@@ -254,6 +276,7 @@ public struct Download: Record, Identifiable, Hashable {
         self.stream = stream
         self.resolution = resolution
         self.isHDR = isHDR
+        self.isDolbyVision = isDolbyVision
         self.path = path
         chunkSize = 0
         receivedBytes = 0

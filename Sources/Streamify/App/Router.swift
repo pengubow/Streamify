@@ -63,9 +63,10 @@ final class Router: ObservableObject {
         picking = VersionRequest(ref: ref, name: name) { [downloads] in downloads.start(ref, stream: $0) }
     }
 
-    func play(_ title: Title, _ ref: MediaRef? = nil, stream: StreamOption? = nil) {
+    /// `saved` is the ID of a certain download, and `stream` a version that was picked by hand.
+    func play(_ title: Title, _ ref: MediaRef? = nil, stream: StreamOption? = nil, saved: String? = nil) {
         if let ref = ref ?? (title.kind == .movie ? MediaRef(titleId: title.id) : nil) {
-            player.present(PlayerSession(title: title, ref: ref, chosen: stream, services: services))
+            player.present(PlayerSession(title: title, ref: ref, chosen: stream, saved: saved, services: services), downloads)
             return
         }
         guard starting == nil else { return }
@@ -78,7 +79,7 @@ final class Router: ObservableObject {
                     problem = "No episodes found."
                     return
                 }
-                player.present(PlayerSession(title: title, ref: episode.ref, chosen: stream, services: services))
+                player.present(PlayerSession(title: title, ref: episode.ref, chosen: stream, services: services), downloads)
             } catch {
                 problem = PlayerSession.text(for: error)
             }

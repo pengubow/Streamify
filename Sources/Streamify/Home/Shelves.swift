@@ -81,8 +81,10 @@ struct TitleMenu: View {
                 Label(isInList ? "Remove from My List" : "Add to My List", systemImage: isInList ? "checkmark" : "plus")
             }
         }
-        if let ref = ref ?? (title.kind == .movie ? MediaRef(titleId: title.id) : nil), downloads.status(of: ref) == .none {
-            Button { router.download(ref, name: ref.episodeLabel ?? title.name) } label: { Label("Download", systemImage: "arrow.down.to.line") }
+        if let ref = ref ?? (title.kind == .movie ? MediaRef(titleId: title.id) : nil) {
+            Button { router.download(ref, name: ref.episodeLabel ?? title.name) } label: {
+                Label(downloads.versions(of: ref).isEmpty ? "Download" : "Download another version", systemImage: "arrow.down.to.line")
+            }
         }
     }
 }

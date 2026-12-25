@@ -156,7 +156,7 @@ struct PlayerScreen: View {
             if session.engine.canUsePiP {
                 CircleButton(icon: session.isPiPActive ? "pip.exit" : "pip.enter", label: "Picture in picture") { session.engine.togglePiP() }
             }
-            PanelButton(quality: session.quality, isHDR: session.isHDR, isConfirmed: session.isQualityConfirmed) {
+            PanelButton(quality: session.quality, range: session.range, isConfirmed: session.isQualityConfirmed) {
                 hiding?.cancel()
                 withAnimation(.stretch) { isPanelOpen = true }
             }
@@ -233,11 +233,8 @@ struct PlayerScreen: View {
         HStack {
             Spacer()
             if isPanelOpen {
-                PlayerPanel(session: session, tab: $panelTab) { option in
-                    // Shows the controls again, so the new quality can be seen changing.
-                    closePanel()
-                    session.choose(option)
-                }
+                // Shows the controls again, so the new quality can be seen changing.
+                PlayerPanel(session: session, tab: $panelTab, onPick: closePanel)
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
@@ -321,12 +318,13 @@ private struct SkipButton: View {
 private struct PanelButton: View {
     private struct Look: Equatable {
         let quality: String?
-        let isHDR: Bool
+        let range: String?
         let isConfirmed: Bool
     }
 
     let quality: String?
-    let isHDR: Bool
+    /// `HDR` or `Dolby Vision`, like in the list of versions.
+    let range: String?
     /// The text is paler until the new picture is there.
     let isConfirmed: Bool
     let action: () -> Void
@@ -338,8 +336,8 @@ private struct PanelButton: View {
                 if let quality {
                     HStack(spacing: 6) {
                         Text(quality).font(.system(size: 15, weight: .semibold)).monospacedDigit().rollsDigits()
-                        if isHDR {
-                            Text("HDR")
+                        if let range {
+                            Text(range)
                                 .font(.system(size: 11, weight: .heavy))
                                 .foregroundStyle(.black)
                                 .padding(.horizontal, 5)
@@ -360,11 +358,11 @@ private struct PanelButton: View {
             .contentShape(Capsule())
             .glass()
             // Starts once the panel is out of the way.
-            .animation(.spring(response: 0.5, dampingFraction: 0.8).delay(0.2), value: Look(quality: quality, isHDR: isHDR, isConfirmed: isConfirmed))
+            .animation(.spring(response: 0.5, dampingFraction: 0.8).delay(0.2), value: Look(quality: quality, range: range, isConfirmed: isConfirmed))
         }
         .buttonStyle(PressStyle())
         .accessibilityLabel("Audio, subtitles and quality")
-        .accessibilityValue([quality, isHDR ? "HDR" : nil].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue([quality, range].compactMap { $0 }.joined(separator: ", "))
     }
 }
 
@@ -452,7 +450,7 @@ private enum PanelTab: Hashable { case audio, subtitles, quality }
 private struct PlayerPanel: View {
     @ObservedObject var session: PlayerSession
     @Binding var tab: PanelTab
-    let onPick: (StreamOption) -> Void
+    let onPick: () -> Void
 
     var body: some View {
         VStack(spacing: 10) {
@@ -466,8 +464,16 @@ private struct PlayerPanel: View {
                         row("Off", isOn: !session.subtitles.contains(where: \.isSelected)) { session.select(subtitle: nil) }
                         ForEach(session.subtitles) { track in row(track.name, track.details, isOn: track.isSelected) { session.select(subtitle: track) } }
                     case .quality:
-                        if session.isDownloaded { row("Downloaded", isOn: true) {} }
-                        VersionGroups(options: session.options.filter(\.isReady), current: session.stream?.url, inset: 10, onPick: onPick)
+                        ForEach(session.files) { file in
+                            row(file.label, "Downloaded", isOn: file.id == session.file?.id) {
+                                onPick()
+                                session.choose(file)
+                            }
+                        }
+                        VersionGroups(options: session.options.filter(\.isReady), ref: session.ref, current: session.stream?.url, inset: 10) { option in
+                            onPick()
+                            session.choose(option)
+                        }
                     }
                 }
             }

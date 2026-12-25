@@ -20,7 +20,7 @@ final class VideoEngine: NSObject {
     var onReady: (() -> Void)?
     var onTracks: (([MediaTrack]) -> Void)?
     var onSubtitle: ((String) -> Void)?
-    var onHDR: ((Bool) -> Void)?
+    var onRange: ((_ isHDR: Bool, _ isDolbyVision: Bool) -> Void)?
     /// Width and height of the picture, once it is known.
     var onSize: ((Double, Double) -> Void)?
     var onPiP: ((Bool) -> Void)?
@@ -39,7 +39,7 @@ final class VideoEngine: NSObject {
     private var isWaitingForData = false
     private var hasStarted = false
     private var gamma = "", primaries = "", peak = 0.0, dolbyProfile = 0.0
-    private var isHDR: Bool?
+    private var range: (isHDR: Bool, isDolbyVision: Bool)?
     private var width = 0.0, height = 0.0
     private var pip: AVPictureInPictureController?
     private var isPiPBusy = false
@@ -78,7 +78,7 @@ final class VideoEngine: NSObject {
     func load(_ address: String, start: Double) {
         pending = (address, start)
         hasStarted = false
-        (gamma, primaries, peak, dolbyProfile, isHDR) = ("", "", 0, 0, nil)
+        (gamma, primaries, peak, dolbyProfile, range) = ("", "", 0, 0, nil)
         (width, height) = (0, 0)
         seekTarget = nil
         state = State(isPlaying: true, position: start)
@@ -142,7 +142,7 @@ final class VideoEngine: NSObject {
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         pending = nil
-        onState = nil; onReady = nil; onTracks = nil; onSubtitle = nil; onHDR = nil; onSize = nil; onPiP = nil; onError = nil
+        onState = nil; onReady = nil; onTracks = nil; onSubtitle = nil; onRange = nil; onSize = nil; onPiP = nil; onError = nil
         surface.onLayout = nil
         if isPiPActive { pip?.stopPictureInPicture() }
         pip?.delegate = nil
@@ -257,11 +257,11 @@ final class VideoEngine: NSObject {
 
     private func updateHDR() {
         let isWide = primaries.contains("2020") || gamma == "pq" || gamma == "hlg"
-        let value = dolbyProfile > 0 || peak > 1 || isWide
-        guard value != isHDR else { return }
-        isHDR = value
-        surface.setHDR(value)
-        onHDR?(value)
+        let isDolbyVision = dolbyProfile > 0, isHDR = isDolbyVision || peak > 1 || isWide
+        guard range?.isHDR != isHDR || range?.isDolbyVision != isDolbyVision else { return }
+        if range?.isHDR != isHDR { surface.setHDR(isHDR) }
+        range = (isHDR, isDolbyVision)
+        onRange?(isHDR, isDolbyVision)
     }
 
     private func started() {

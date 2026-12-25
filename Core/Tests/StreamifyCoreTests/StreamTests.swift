@@ -150,7 +150,7 @@ func torrentioReply(_ base: String) -> [String: Any] {
         let world = try await makeWorld(server)
         let stream = try #require(try await world.finder.options(for: ref).first(where: \.isReady))
         let id = try #require(try await world.queue.add(stream, for: ref)?.id)
-        #expect(try await waitFor { try await world.queue.transfer(for: ref)?.status.receivedBytes ?? 0 > 4 << 20 })
+        #expect(try await waitFor { try await world.queue.running(for: ref)?.transfer.status.receivedBytes ?? 0 > 4 << 20 })
         try await world.queue.pause(id)
         #expect(try await world.database.download(id)?.url == nil)
 
@@ -174,7 +174,7 @@ func torrentioReply(_ base: String) -> [String: Any] {
         let world = try await makeWorld(server)
         let stream = try #require(try await world.finder.options(for: ref).first(where: \.isReady))
         let id = try #require(try await world.queue.add(stream, for: ref)?.id)
-        #expect(try await waitFor { try await world.queue.transfer(for: ref)?.status.receivedBytes ?? 0 > 6 << 20 })
+        #expect(try await waitFor { try await world.queue.running(for: ref)?.transfer.status.receivedBytes ?? 0 > 6 << 20 })
         try await world.queue.pause(id)
         let paused = try #require(try await world.database.download(id))
         #expect(paused.state == .paused)
@@ -207,7 +207,7 @@ func torrentioReply(_ base: String) -> [String: Any] {
         let world = try await makeWorld(server)
         let stream = try #require(try await world.finder.options(for: ref).first(where: \.isReady))
         let id = try #require(try await world.queue.add(stream, for: ref)?.id)
-        #expect(try await waitFor { try await world.queue.transfer(for: ref)?.status.receivedBytes ?? 0 > 2 << 20 })
+        #expect(try await waitFor { try await world.queue.running(for: ref)?.transfer.status.receivedBytes ?? 0 > 2 << 20 })
         server.change { $0.dropAfter = 1 }
         // Every answer now breaks off, and with nothing usable arriving the queue has to back off.
         try await Task.sleep(nanoseconds: 500_000_000)
@@ -258,7 +258,7 @@ func torrentioReply(_ base: String) -> [String: Any] {
         let world = try await makeWorld(server, background: background)
         let stream = try #require(try await world.finder.options(for: ref).first(where: \.isReady))
         try await world.queue.add(stream, for: ref)
-        #expect(try await waitFor { try await world.queue.transfer(for: ref)?.status.receivedBytes ?? 0 > 6 << 20 })
+        #expect(try await waitFor { try await world.queue.running(for: ref)?.transfer.status.receivedBytes ?? 0 > 6 << 20 })
 
         await world.queue.willLeaveForeground()
         let parts = background.parts
@@ -292,7 +292,7 @@ func torrentioReply(_ base: String) -> [String: Any] {
         var ids: [String] = []
         for stream in streams.prefix(2) { ids.append(try #require(try await world.queue.add(stream, for: ref)?.id)) }
         #expect(ids.count == 2 && Set(ids).count == 2)
-        #expect(try await waitFor { try await world.queue.transfer(for: ref)?.status.receivedBytes ?? 0 > 1 << 20 })
+        #expect(try await waitFor { try await world.queue.running(for: ref)?.transfer.status.receivedBytes ?? 0 > 1 << 20 })
         #expect(await waitForPrepared(world.queue, ids[1]))
 
         await world.queue.willLeaveForeground()
@@ -318,6 +318,54 @@ func torrentioReply(_ base: String) -> [String: Any] {
 
     private func waitForPrepared(_ queue: DownloadQueue, _ id: String) async -> Bool {
         (try? await waitFor { await queue.isPrepared(id) }) ?? false
+    }
+
+    /// Two versions of one movie at the same time, followed the way the Downloads screen does it.
+    @Test func severalVersionsOfOneMovie() async throws {
+        let server = try TestServer(size: 6 << 20)
+        defer { server.stop() }
+        server.change { $0.bytesPerSecond = 1 << 20 }
+        let world = try await makeWorld(server)
+        let streams = Array(try await world.finder.options(for: ref).prefix(2))
+        var ids: [String] = []
+        for stream in streams { ids.append(try #require(try await world.queue.add(stream, for: ref)?.id)) }
+        #expect(try await world.database.downloads().map(\.download.range) == ["Dolby Vision", nil])
+
+        // Both run at once, and each can be asked for by itself.
+        #expect(try await waitFor {
+            let first = try await world.queue.running(for: ref, id: ids[0]), second = try await world.queue.running(for: ref, id: ids[1])
+            return first?.download.id == ids[0] && second?.download.id == ids[1]
+        })
+
+        var last = DownloadLibrary(), sawBothWaiting = false
+        defer { #expect(sawBothWaiting) }
+        for try await library in world.database.observeDownloadLibrary() {
+            if library.waiting.count == 2 { sawBothWaiting = true }
+            #expect(library.waiting.count + library.finished.count == 2 && Set(library.ids).count == 2)
+            // A row that turns into a finished one must not keep its ID.
+            #expect(Set(last.waiting.map(\.id)).isDisjoint(with: library.finished.map(\.id)))
+            last = library
+            if library.waiting.isEmpty { break }
+        }
+        let files = last.finished.map(\.file)
+        #expect(Set(files.map { [$0.quality, $0.range] }) == [["2160p", "Dolby Vision"], ["1080p", nil]])
+        for file in files { #expect(try Data(contentsOf: folder.appendingPathComponent(file.path)) == server.body) }
+
+        // The best one plays, unless another one was watched last.
+        #expect(MediaFile.best(of: files, last: nil)?.quality == "2160p")
+        #expect(MediaFile.best(of: files, last: streams[1].identity)?.quality == "1080p")
+        // What is already here isn't downloaded again, until it is deleted.
+        #expect(try await world.queue.add(streams[0], for: ref) == nil)
+        try await world.queue.delete(try #require(files.first { $0.quality == "2160p" }))
+        #expect(try await world.queue.add(streams[0], for: ref) != nil)
+    }
+
+    /// A download that was started before 2.0.2 and files that were finished before it.
+    @Test func olderDownloadsGetTheRightNames() {
+        let dolby = Download(ref: ref, url: nil, stream: StreamIdentity(fileName: "Movie.2160p.DV.HDR10.mkv", quality: "2160p"), isHDR: true, path: "a.mkv")
+        #expect(dolby.range == "Dolby Vision")
+        let old = MediaFile(ref: ref, kind: .video, path: "b.mkv", name: "1080p HDR", isHDR: true)
+        #expect(old.quality == "1080p" && old.range == "HDR" && old.isDolbyVision == nil)
     }
 
     @Test func progressCountsTheWholeQueue() async throws {
@@ -351,7 +399,7 @@ func torrentioReply(_ base: String) -> [String: Any] {
         let first = try await makeWorld(server, background: background)
         let stream = try #require(try await first.finder.options(for: ref).first(where: \.isReady))
         let id = try #require(try await first.queue.add(stream, for: ref)?.id)
-        #expect(try await waitFor { try await first.queue.transfer(for: ref)?.status.receivedBytes ?? 0 > 2 << 20 })
+        #expect(try await waitFor { try await first.queue.running(for: ref)?.transfer.status.receivedBytes ?? 0 > 2 << 20 })
         await first.queue.willLeaveForeground()
         let saved = try #require(try await first.database.download(id))
 

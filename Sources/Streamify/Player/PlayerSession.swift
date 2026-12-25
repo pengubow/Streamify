@@ -39,16 +39,24 @@ final class PlayerSession: ObservableObject {
     @Published private(set) var subtitle = ""
     @Published private(set) var options: [StreamOption] = []
     @Published private(set) var stream: StreamOption?
-    @Published private(set) var isDownloaded = false
-    @Published private var hasHDRPicture = false
+    /// The downloaded versions, and which of them is playing.
+    @Published private(set) var files: [MediaFile] = []
+    @Published private(set) var file: MediaFile?
+    /// What the release says about itself.
+    @Published private var promised: (quality: String?, range: String?) = (nil, nil)
     /// Like `1080p`, measured from the picture itself.
     @Published private var measuredQuality: String?
+    @Published private var measuredRange: String?
     @Published private(set) var isPiPActive = false
     @Published private(set) var offer: Offer?
 
     /// What the release promises until the picture is there, and then what it really is.
-    var quality: String? { measuredQuality ?? stream?.quality }
-    var isHDR: Bool { measuredQuality == nil ? stream?.isHDR ?? false : hasHDRPicture }
+    var quality: String? { measuredQuality ?? promised.quality }
+    /// `HDR` or `Dolby Vision`. While the picture is HDR, this says the same as the list of versions.
+    var range: String? {
+        guard measuredQuality != nil else { return promised.range }
+        return measuredRange == nil ? nil : promised.range ?? measuredRange
+    }
     var isQualityConfirmed: Bool { measuredQuality != nil }
 
     let clock = PlayerClock()
@@ -75,19 +83,20 @@ final class PlayerSession: ObservableObject {
 
     private var settings: AppSettings { services.settings }
 
-    init(title: Title, ref: MediaRef, chosen: StreamOption?, services: AppServices) {
+    init(title: Title, ref: MediaRef, chosen: StreamOption?, saved: String? = nil, services: AppServices) {
         self.title = title
         self.ref = ref
         self.services = services
         connectEngine()
         setUpSystem()
-        open(ref, chosen: chosen)
+        open(ref, chosen: chosen, saved: saved)
     }
 
     // Opening
 
     /// Starts a movie or episode. Used for the first one, the next one and for switching quality.
-    private func open(_ ref: MediaRef, chosen: StreamOption? = nil, at position: Double? = nil) {
+    /// `saved` is the ID of a certain download.
+    private func open(_ ref: MediaRef, chosen: StreamOption? = nil, saved: String? = nil, at position: Double? = nil) {
         work?.cancel()
         extras?.cancel()
         engine.unload()
@@ -105,7 +114,7 @@ final class PlayerSession: ObservableObject {
                 try await self.prepare(ref)
                 let start: Double
                 if let position { start = position } else { start = await self.resumePoint(ref) }
-                try await self.connect(ref, chosen: chosen)
+                try await self.connect(ref, chosen: chosen, saved: saved)
                 try Task.checkCancellation()
                 guard let address = self.address else { return }
                 self.clock.position = start
@@ -141,24 +150,38 @@ final class PlayerSession: ObservableObject {
     }
 
     /// Finds what to play: a finished download, one that is still running, or a stream.
-    private func connect(_ ref: MediaRef, chosen: StreamOption?) async throws {
+    private func connect(_ ref: MediaRef, chosen: StreamOption?, saved: String?) async throws {
         let old = (address, transfer, ownsTransfer)
         (address, transfer, ownsTransfer) = (nil, nil, false)
         release(old)
 
-        let files = try await services.database.files(for: ref).filter { FileManager.default.fileExists(atPath: services.content.appendingPathComponent($0.path).path) }
-        if chosen == nil, let video = files.first(where: { $0.kind == .video }) {
-            isDownloaded = true
-            stream = nil
-            identity = nil
-            address = services.content.appendingPathComponent(video.path).path
-            return
+        files = try await services.database.files(for: ref).filter {
+            $0.kind == .video && FileManager.default.fileExists(atPath: services.content.appendingPathComponent($0.path).path)
         }
-        isDownloaded = false
-        if chosen == nil, let running = try await services.downloads.transfer(for: ref) {
-            transfer = running
-            address = PlayerStream.register(running)
-            return
+        file = nil
+        if chosen == nil {
+            // A download that was finished after it was picked has a file with the same ID.
+            var pick = files.first { $0.id == saved }
+            var running = pick == nil && saved != nil ? try await services.downloads.running(for: ref, id: saved) : nil
+            if pick == nil, running == nil { pick = MediaFile.best(of: files, last: try await services.database.progress(for: ref)?.stream) }
+            if let pick {
+                file = pick
+                stream = nil
+                identity = pick.stream
+                // Files from before 2.0.2 don't know if they are Dolby Vision, so that is measured.
+                promised = (pick.quality, pick.isDolbyVision == nil ? nil : pick.range)
+                address = services.content.appendingPathComponent(pick.path).path
+                return
+            }
+            if running == nil { running = try await services.downloads.running(for: ref) }
+            if let running {
+                stream = nil
+                identity = running.download.stream
+                promised = (running.download.stream.quality, running.download.range)
+                transfer = running.transfer
+                address = PlayerStream.register(running.transfer)
+                return
+            }
         }
         let opened = try await services.streams.open(ref, chosen: chosen, preferredQuality: settings.quality, cache: services.streamCache, options: services.streamOptions)
         guard !Task.isCancelled, !isClosed else {
@@ -166,6 +189,7 @@ final class PlayerSession: ObservableObject {
             throw CancellationError()
         }
         stream = opened.stream
+        promised = (opened.stream.quality, opened.stream.range)
         identity = opened.stream.identity
         transfer = opened.transfer
         ownsTransfer = true
@@ -209,7 +233,14 @@ final class PlayerSession: ObservableObject {
         engine.onReady = { [weak self] in self?.addSeparateTracks() }
         engine.onTracks = { [weak self] tracks in self?.update(tracks) }
         engine.onSubtitle = { [weak self] text in if self?.subtitle != text { self?.subtitle = text } }
-        engine.onHDR = { [weak self] in self?.hasHDRPicture = $0 }
+        engine.onRange = { [weak self] isHDR, isDolbyVision in
+            guard let self else { return }
+            self.measuredRange = VideoRange.name(isHDR: isHDR, isDolbyVision: isDolbyVision)
+            if isDolbyVision, self.phase == .playing, let file = self.file, file.isDolbyVision == nil {
+                let database = self.services.database
+                Task { try? await database.markDolbyVision(file.id) }
+            }
+        }
         engine.onSize = { [weak self] width, height in
             guard let self, self.phase == .playing else { return }
             let name = Self.qualityName(width: width, height: height)
@@ -271,7 +302,7 @@ final class PlayerSession: ObservableObject {
         // Errors of a video that is already being replaced don't matter any more.
         guard phase == .playing else { return }
         let position = clock.position, ref = ref
-        guard !isDownloaded, let failed = stream, failedStreams.count < 3 else {
+        guard file == nil, let failed = stream, failedStreams.count < 3 else {
             phase = .failed("This video can't be played.")
             return
         }
@@ -315,6 +346,7 @@ final class PlayerSession: ObservableObject {
         failedStreams = []
         options = []
         stream = nil
+        promised = (nil, nil)
         timing = nil
         clock.position = 0
         clock.duration = 0
@@ -328,8 +360,19 @@ final class PlayerSession: ObservableObject {
         save()
         // Shown right away. Opening it takes a moment.
         stream = option
-        isDownloaded = false
+        promised = (option.quality, option.range)
+        file = nil
         open(ref, chosen: option, at: position)
+    }
+
+    func choose(_ file: MediaFile) {
+        guard file.id != self.file?.id else { return }
+        let position = clock.position
+        save()
+        stream = nil
+        promised = (file.quality, file.range)
+        self.file = file
+        open(ref, saved: file.id, at: position)
     }
 
     /// Wide movies have fewer lines than their name says, so the width counts too.
@@ -341,7 +384,7 @@ final class PlayerSession: ObservableObject {
 
     func retry() {
         failedStreams = []
-        open(ref, at: clock.position > 5 ? clock.position : nil)
+        open(ref, saved: file?.id, at: clock.position > 5 ? clock.position : nil)
     }
 
     func close() {

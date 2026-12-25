@@ -85,13 +85,18 @@ public actor DownloadQueue {
         await fill()
     }
 
-    /// Adds a stream to the queue. Returns the existing one when it is already there.
+    /// Adds a stream to the queue. Returns the existing one when it is already there, and nil when it was downloaded before.
     @discardableResult
     public func add(_ stream: StreamOption, for ref: MediaRef) async throws -> Download? {
         guard let title = try await database.title(ref.titleId) else { return nil }
+        let isHere = try await database.files(for: ref).contains {
+            $0.stream?.isSameFile(as: stream.identity) == true && FileManager.default.fileExists(atPath: content.appendingPathComponent($0.path).path)
+        }
+        guard !isHere else { return nil }
         let id = UUID().uuidString
         let download = Download(
-            id: id, ref: ref, url: stream.identity.infoHash == nil ? stream.url : nil, stream: stream.identity, resolution: stream.resolution, isHDR: stream.isHDR,
+            id: id, ref: ref, url: stream.identity.infoHash == nil ? stream.url : nil, stream: stream.identity, resolution: stream.resolution,
+            isHDR: stream.isHDR, isDolbyVision: stream.isDolbyVision,
             path: DownloadPath.make(folder: title.folder, ref: ref, quality: stream.quality, id: id, link: stream.identity.fileName.map { "file:///" + ($0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "") })
         )
         let added = try await database.enqueue(download)
@@ -143,10 +148,10 @@ public actor DownloadQueue {
         if isOnline { await fill() }
     }
 
-    /// The running transfer of a movie or episode, so it can be played before it is finished.
-    public func transfer(for ref: MediaRef) async throws -> Transfer? {
-        for (id, job) in jobs {
-            if let transfer = job.transfer, try await database.download(id)?.key == ref.key { return transfer }
+    /// A running download of a movie or episode, so it can be played before it is finished. With `id` only that one.
+    public func running(for ref: MediaRef, id: String? = nil) async throws -> (download: Download, transfer: Transfer)? {
+        for download in try await database.downloads().map(\.download) where download.key == ref.key && (id == nil || download.id == id) {
+            if let transfer = jobs[download.id]?.transfer { return (download, transfer) }
         }
         return nil
     }

@@ -11,14 +11,17 @@ final class LiveDownloads: ObservableObject {
 /// What the app is downloading and has downloaded.
 @MainActor
 final class DownloadsModel: ObservableObject {
-    enum Status: Equatable {
-        case none
+    /// One downloaded version of a movie or episode. There can be several.
+    enum Version: Identifiable {
         case waiting(Download)
         case done(MediaFile)
+
+        var id: String { switch self { case .waiting(let download): return download.id; case .done(let file): return "file/\(file.id)" } }
+        var label: String { switch self { case .waiting(let download): return download.label; case .done(let file): return file.label } }
+        var stream: StreamIdentity? { switch self { case .waiting(let download): return download.stream; case .done(let file): return file.stream } }
     }
 
-    @Published private(set) var items: [DownloadItem] = []
-    @Published private(set) var finished: [FinishedItem] = []
+    @Published private(set) var library = DownloadLibrary()
     @Published private(set) var hasLoaded = false
     /// Movies and episodes whose stream is being looked up before their download can start.
     @Published private(set) var looking = Set<String>()
@@ -33,20 +36,12 @@ final class DownloadsModel: ObservableObject {
         let database = services.database, queue = services.downloads
         Task { [weak self] in
             do {
-                for try await items in database.observeDownloads() {
-                    let hasChanged = self?.items.map(\.id) != items.map(\.id)
-                    self?.items = items
-                    if hasChanged { self?.keepPictures() }
-                    services.keepAlive.update(hasDownloads: items.contains { $0.download.state == .running || $0.download.state == .queued })
-                }
-            } catch { AppLog.write("Downloads: \(error)") }
-        }
-        Task { [weak self] in
-            do {
-                for try await finished in database.observeFinishedVideos() {
-                    self?.finished = finished
+                for try await library in database.observeDownloadLibrary() {
+                    let hasChanged = self?.hasLoaded != true || self?.library.ids != library.ids
+                    self?.library = library
                     self?.hasLoaded = true
-                    self?.keepPictures()
+                    if hasChanged { self?.keepPictures() }
+                    services.keepAlive.update(hasDownloads: library.waiting.contains { $0.download.state == .running || $0.download.state == .queued })
                 }
             } catch { AppLog.write("Downloads: \(error)") }
         }
@@ -59,25 +54,26 @@ final class DownloadsModel: ObservableObject {
     static func picture(_ title: Title, _ episode: Episode?) -> String? { episode?.still ?? title.backdrop ?? title.poster }
 
     private func keepPictures() {
-        guard hasLoaded else { return }
-        let names = items.map { Self.picture($0.title, $0.episode) } + finished.map { Self.picture($0.title, $0.episode) }
+        let names = library.waiting.map { Self.picture($0.title, $0.episode) } + library.finished.map { Self.picture($0.title, $0.episode) }
         let urls = names.compactMap { Artwork.url(for: $0, size: .still, contentDirectory: AppServices.contentFolder) }
         pictureTask?.cancel()
         pictureTask = Task.detached(priority: .utility) { await ImageStore.shared.keep(only: urls) }
     }
 
-    func status(of ref: MediaRef) -> Status {
-        if let item = items.first(where: { $0.download.key == ref.key }) { return .waiting(item.download) }
-        if let item = finished.first(where: { $0.file.key == ref.key }) { return .done(item.file) }
-        return .none
+    func versions(of ref: MediaRef) -> [Version] {
+        library.waiting.map(\.download).filter { $0.key == ref.key }.map(Version.waiting) + library.finished.map(\.file).filter { $0.key == ref.key }.map(Version.done)
+    }
+
+    func version(_ option: StreamOption, of ref: MediaRef) -> Version? {
+        versions(of: ref).first { $0.stream?.isSameFile(as: option.identity) == true }
     }
 
     /// Downloads the given stream, or the one Play would pick.
     func start(_ ref: MediaRef, stream: StreamOption? = nil) {
-        guard looking.insert(ref.key).inserted else { return }
+        guard stream != nil || looking.insert(ref.key).inserted else { return }
         Haptic.tap()
         Task {
-            defer { looking.remove(ref.key) }
+            defer { if stream == nil { looking.remove(ref.key) } }
             do { try await add(ref, stream) } catch { problem = PlayerSession.text(for: error) }
         }
     }

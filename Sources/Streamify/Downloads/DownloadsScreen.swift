@@ -7,14 +7,15 @@ struct DownloadsScreen: View {
 
     var body: some View {
         TitledScreen(title: "Downloads", layer: AnyView(CardLayer(tab: .downloads)), isBarAway: router.areBarsAway) {
-            if downloads.items.isEmpty, downloads.finished.isEmpty {
+            let library = downloads.library
+            if library.waiting.isEmpty, library.finished.isEmpty {
                 if downloads.hasLoaded { Message(icon: "arrow.down.circle", text: "No downloads").padding(.top, 180) }
             } else {
-                StorageBar(used: downloads.finished.reduce(0) { $0 + ($1.file.size ?? 0) } + downloads.items.reduce(0) { $0 + $1.download.receivedBytes })
+                StorageBar(used: library.finished.reduce(0) { $0 + ($1.file.size ?? 0) } + library.waiting.reduce(0) { $0 + $1.download.receivedBytes })
                     .padding(.horizontal, Metrics.edge)
                     .padding(.bottom, 14)
-                ForEach(downloads.items) { WaitingRow(item: $0, live: downloads.live) }
-                ForEach(downloads.finished) { FinishedRow(item: $0) }
+                ForEach(library.waiting) { WaitingRow(item: $0, live: downloads.live) }
+                ForEach(library.finished) { FinishedRow(item: $0) }
             }
         }
     }
@@ -56,6 +57,9 @@ private struct Row<Details: View, Actions: View>: View {
     let title: Title
     let episode: Episode?
     let ref: MediaRef
+    /// Of the download or its file. There can be several of the same movie or episode.
+    let id: String
+    let version: String
     let canPlay: Bool
     @ViewBuilder let details: Details
     @ViewBuilder let actions: Actions
@@ -71,15 +75,16 @@ private struct Row<Details: View, Actions: View>: View {
     var body: some View {
         HStack(spacing: 14) {
             Button {
-                if canPlay { router.play(title, ref) } else { router.open(title, from: "download/\(ref.key)", at: ref) }
+                if canPlay { router.play(title, ref, saved: id) } else { router.open(title, from: "download/\(id)", at: ref) }
             } label: {
                 HStack(spacing: 14) {
-                    thumbnail.cardSource("download/\(ref.key)", radius: 12) { thumbnail }
+                    thumbnail.cardSource("download/\(id)", radius: 12) { thumbnail }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title.name).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                         if let label = ref.episodeLabel {
                             Text(episode.map { $0.name.isEmpty ? label : "\(label) · \($0.name)" } ?? label).lineLimit(1).foregroundStyle(Color.dim)
                         }
+                        Text(version).lineLimit(1).foregroundStyle(Color.dim)
                         details
                     }
                     .font(.system(size: 14))
@@ -107,7 +112,7 @@ private struct WaitingRow: View {
     var body: some View {
         let download = item.download, activity = live.activity[item.id]
         let fraction = activity.map { Double($0.receivedBytes) / Double(max($0.totalBytes, 1)) } ?? download.fraction
-        Row(title: item.title, episode: item.episode, ref: download.ref, canPlay: download.state == .running) {
+        Row(title: item.title, episode: item.episode, ref: download.ref, id: download.id, version: download.label, canPlay: download.state == .running) {
             Text(status(activity, fraction)).lineLimit(1).monospacedDigit().foregroundStyle(download.state == .failed ? Color.progress : .dim)
             ProgressLine(value: fraction, color: .white).padding(.top, 6)
         } actions: {
@@ -122,7 +127,7 @@ private struct WaitingRow: View {
         case .paused: return "Paused · \(percent)"
         case .failed: return DownloadsModel.text(forError: item.download.error)
         case .running:
-            guard let activity, let left = activity.secondsLeft else { return "Starting · \(percent)" }
+            guard let activity, let left = activity.secondsLeft else { return fraction < 1 ? "Starting · \(percent)" : "Finishing" }
             return "\(Format.size(Int64(activity.bytesPerSecond)))/s · \(Format.left(left))"
         }
     }
@@ -130,13 +135,11 @@ private struct WaitingRow: View {
 
 private struct FinishedRow: View {
     let item: FinishedItem
-    @EnvironmentObject private var downloads: DownloadsModel
 
     var body: some View {
-        Row(title: item.title, episode: item.episode, ref: item.file.ref, canPlay: true) {
-            Text([item.file.name, item.file.size.map(Format.size)].compactMap { $0 }.joined(separator: " · ")).lineLimit(1).foregroundStyle(Color.dim)
+        Row(title: item.title, episode: item.episode, ref: item.file.ref, id: item.file.id, version: item.file.label, canPlay: true) {
         } actions: {
-            Button(role: .destructive) { downloads.delete(item.file) } label: { Label("Delete", systemImage: "trash") }
+            VersionActions(version: .done(item.file))
         }
     }
 }

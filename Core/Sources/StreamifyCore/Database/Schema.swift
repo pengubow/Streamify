@@ -145,6 +145,15 @@ enum Schema {
         migrator.registerMigration("v2.0 links") { db in
             try db.execute(sql: #"UPDATE download SET url = NULL WHERE stream LIKE '%"infoHash"%'"#)
         }
+        // A movie or episode can have several downloaded versions, so each file knows which one it is.
+        migrator.registerMigration("v2.0.2 versions") { db in
+            try db.alter(table: "file") { t in
+                t.add(column: "stream", .text)
+                // Nil for files from before this.
+                t.add(column: "isDolbyVision", .boolean)
+            }
+            try db.alter(table: "download") { t in t.add(column: "isDolbyVision", .boolean) }
+        }
         return migrator
     }
 }

@@ -26,6 +26,7 @@ public struct StreamOption: Hashable, Sendable, Identifiable {
     public let subtitles: [OnlineSubtitle]
 
     public var id: String { url }
+    public var range: String? { VideoRange.name(isHDR: isHDR, isDolbyVision: isDolbyVision) }
 }
 
 public enum StreamError: Error, Equatable {

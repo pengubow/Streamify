@@ -25,7 +25,7 @@ struct VersionPicker: View {
             } else if options.isEmpty {
                 ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.top, 80)
             } else {
-                VersionGroups(options: options, current: request.current?.url, inset: Metrics.edge) { option in
+                VersionGroups(options: options, ref: request.ref, current: request.current?.url, inset: Metrics.edge) { option in
                     request.onPick(option)
                     dismiss()
                 }
@@ -48,6 +48,7 @@ struct VersionPicker: View {
 /// Versions under one heading for each quality, which opens and closes.
 struct VersionGroups: View {
     let options: [StreamOption]
+    let ref: MediaRef
     let current: String?
     let inset: CGFloat
     let onPick: (StreamOption) -> Void
@@ -82,35 +83,37 @@ struct VersionGroups: View {
     }
 
     private func row(_ option: StreamOption) -> some View {
-        Button {
-            Haptic.tap()
-            onPick(option)
-        } label: {
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(option.details).font(.system(size: 16, weight: .medium))
-                    Text(option.releaseName).font(.system(size: 13)).foregroundStyle(Color.dim).lineLimit(2)
+        HStack(spacing: 4) {
+            Button {
+                Haptic.tap()
+                onPick(option)
+            } label: {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(option.details).font(.system(size: 16, weight: option.url == current ? .bold : .medium))
+                        Text(option.releaseName).font(.system(size: 13)).foregroundStyle(Color.dim).lineLimit(2)
+                    }
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    // Not a check mark, because that means downloaded here.
+                    if option.url == current { Image(systemName: "play.fill").font(.system(size: 13)) }
                 }
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if option.url == current { Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)) }
+                .padding(.vertical, 9)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, inset)
-            .padding(.vertical, 9)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(option.url == current ? .isSelected : [])
+            VersionDownloadButton(option: option, ref: ref)
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(option.url == current ? .isSelected : [])
+        .padding(.leading, inset)
+        // The icon lines up with the arrow of the heading.
+        .padding(.trailing, max(0, inset - 13))
     }
 }
 
 extension StreamOption {
-    private var range: String? { isDolbyVision ? "Dolby Vision" : isHDR ? "HDR" : nil }
-
     /// Like `2160p Dolby Vision · 18.4 GB`.
-    var label: String {
-        [[quality ?? "Unknown quality", range].compactMap { $0 }.joined(separator: " "), size.map(Format.size)].compactMap { $0 }.joined(separator: " · ")
-    }
+    var label: String { [Format.version(quality, range), size.map(Format.size)].compactMap { $0 }.joined(separator: " · ") }
 
     /// The same without the quality, for a list that is already sorted by it.
     var details: String {
@@ -118,4 +121,12 @@ extension StreamOption {
         let spoken = languages == ["en"] ? nil : languages.prefix(3).map(Format.language).joined(separator: ", ")
         return [size.map(Format.size) ?? "Unknown size", range, spoken, isReady ? nil : "Not cached"].compactMap { $0 }.joined(separator: " · ")
     }
+}
+
+extension Download {
+    var label: String { Format.version(stream.quality, range) }
+}
+
+extension MediaFile {
+    var label: String { Format.version(quality, range) }
 }

@@ -18,6 +18,11 @@ enum HDRText {
     }
 }
 
+public enum VideoRange {
+    /// The one name for it everywhere in the app, or nil for a normal picture.
+    public static func name(isHDR: Bool, isDolbyVision: Bool) -> String? { isDolbyVision ? "Dolby Vision" : isHDR ? "HDR" : nil }
+}
+
 enum StreamLink {
     /// Reads the torrent hash, file number and file name out of a Torrentio link.
     static func identity(from link: String) -> StreamIdentity {
