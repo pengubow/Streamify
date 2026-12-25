@@ -34,6 +34,8 @@ jobs:
             MPVKit:
               url: https://github.com/edde746/MPVKit.git
               revision: b9e88e80657ec20ced3993c490d9e08b858d9bff
+            StreamifyCore:
+              path: Core
           targets:
             Streamify:
               type: application
@@ -44,6 +46,8 @@ jobs:
               dependencies:
                 - package: MPVKit
                   product: MPVKit
+                - package: StreamifyCore
+                  product: StreamifyCore
               settings:
                 PRODUCT_BUNDLE_IDENTIFIER: com.pengubow.streamify
                 TARGETED_DEVICE_FAMILY: "1,2"
