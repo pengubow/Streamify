@@ -87,7 +87,7 @@ public struct OldDataImporter {
                 collectProgress(into: &rows, now: now)
                 return !rows.progress.isEmpty
             }
-            entries = OldObject.list(index).compactMap { entry in
+            entries = JSONObject.list(index).compactMap { entry in
                 guard let id = entry.string("i", "id") else { return nil }
                 return (id, entry.string("fp", "folderPath") ?? Title.folderName(for: id), entry.date("da", "dateAdded") ?? now)
             }
@@ -121,21 +121,21 @@ public struct OldDataImporter {
         ((try? files.contentsOfDirectory(atPath: content.path)) ?? []).sorted()
     }
 
-    private func metadata(in folder: String) -> OldObject? {
+    private func metadata(in folder: String) -> JSONObject? {
         guard !folder.isEmpty else { return nil }
         let base = content.appendingPathComponent(folder).appendingPathComponent("metadata")
-        return OldObject((try? OldFile.read(base)) ?? nil)
+        return JSONObject((try? OldFile.read(base)) ?? nil)
     }
 
-    private func readSources() -> [String: OldObject] {
+    private func readSources() -> [String: JSONObject] {
         let folder = documents.appendingPathComponent("Sources")
         let names = Set(((try? files.contentsOfDirectory(atPath: folder.path)) ?? []).compactMap { name -> String? in
             guard let range = name.range(of: ".json") else { return nil }
             return String(name[..<range.lowerBound])
         })
-        var result: [String: OldObject] = [:]
+        var result: [String: JSONObject] = [:]
         for name in names {
-            guard let source = OldObject((try? OldFile.read(folder.appendingPathComponent(name))) ?? nil) else { continue }
+            guard let source = JSONObject((try? OldFile.read(folder.appendingPathComponent(name))) ?? nil) else { continue }
             for item in source.objects("m", "movies") {
                 if let id = item.string("i", "id") { result[id] = item }
             }
@@ -144,7 +144,7 @@ public struct OldDataImporter {
     }
 
     /// Adds a title with its seasons, episodes and downloaded files. Returns its v2 id.
-    private func addTitle(_ old: OldObject?, oldId: String, folder: String, now: Date, to rows: inout Rows) -> String? {
+    private func addTitle(_ old: JSONObject?, oldId: String, folder: String, now: Date, to rows: inout Rows) -> String? {
         guard let old else {
             guard let parsed = TitleID.parse(oldId) else { return nil }
             // Known to TMDB, so the app can fetch the details again.
@@ -186,7 +186,7 @@ public struct OldDataImporter {
             return id
         }
 
-        var episodes: [(season: Int, item: OldObject)] = []
+        var episodes: [(season: Int, item: JSONObject)] = []
         for season in old.objects("ss", "seasons") {
             guard let number = season.int("s", "season") else { continue }
             let items = season.objects("ep", "episodes")
@@ -238,7 +238,7 @@ public struct OldDataImporter {
         rows.timings[ref.key] = Timing(ref: ref, introStart: end == nil ? nil : start, introEnd: end, creditsStart: credits)
     }
 
-    private func addFiles(_ old: OldObject, ref: MediaRef, folders: [String], localKeys: [String], now: Date, to rows: inout Rows) {
+    private func addFiles(_ old: JSONObject, ref: MediaRef, folders: [String], localKeys: [String], now: Date, to rows: inout Rows) {
         for quality in old.objects("vq", "downloaded_video_qualities") {
             guard let source = quality.string("ls", "local_source") else { continue }
             let name = quality.string("n", "name")
@@ -303,10 +303,10 @@ public struct OldDataImporter {
     private func collectProgress(into rows: inout Rows, now: Date) {
         for folder in contentFolders() {
             let base = content.appendingPathComponent(folder).appendingPathComponent("progress")
-            let saved: [OldObject]
+            let saved: [JSONObject]
             do {
                 guard let value = try OldFile.read(base) else { continue }
-                saved = OldObject.list(value)
+                saved = JSONObject.list(value)
             } catch {
                 rows.report.skipped.append("\(folder): progress file is damaged")
                 continue
@@ -340,7 +340,7 @@ public struct OldDataImporter {
             rows.report.skipped.append("the list of unfinished downloads is damaged")
             return
         }
-        for item in OldObject.list(saved) {
+        for item in JSONObject.list(saved) {
             guard let id = item.string("i", "id"), let contentId = item.string("ci", "contentId"),
                   let link = item.string("vu", "videoUrl"),
                   !["completed", "cancelled"].contains((item.string("s", "status") ?? "").lowercased()) else { continue }
