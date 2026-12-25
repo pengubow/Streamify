@@ -30,8 +30,12 @@ Videos are fetched over several connections at once, both for streaming and for 
 ## Build
 
 ```bash
-./scripts/xtool-build.sh
+./scripts/xtool-build.sh          # builds xtool/Streamify.app
+./scripts/xtool-build.sh --ipa    # also makes xtool/Streamify.ipa
+./scripts/xtool-install.sh        # builds and installs over USB
 ```
+
+These make optimized builds. For a quicker one while working on the code, add `--configuration debug` to the first.
 
 This app was made to be built with xtool, of course you can generate an xcodeproj to make it build with Xcode as well (check out build workflow).
 

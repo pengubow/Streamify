@@ -16,6 +16,21 @@ require_command() {
   fi
 }
 
+# xtool would pack the .ipa before the app is cleaned up, so that happens at the end of this script instead.
+wants_ipa=0
+has_configuration=0
+build_args=()
+for argument in "$@"; do
+  case "$argument" in
+    --ipa | -i) wants_ipa=1; continue ;;
+    --configuration* | -c*) has_configuration=1 ;;
+  esac
+  build_args+=("$argument")
+done
+# xtool builds for debugging unless told otherwise, which makes scrolling a lot slower on the phone.
+if [[ "$has_configuration" == "0" ]]; then build_args+=(--configuration release); fi
+
+if [[ "$wants_ipa" == "1" ]]; then require_command zip; fi
 require_command curl
 require_command git
 require_command perl
@@ -215,7 +230,20 @@ echo "Resolving Swift packages with local binary dependencies..."
 swift package resolve
 
 echo "Building app with xtool..."
-xtool dev build "$@"
+xtool dev build ${build_args[@]+"${build_args[@]}"}
 
-echo "Build complete: ${ROOT_DIR}/xtool/Streamify.app"
-echo "For the app to be installable, run remove-unused-frameworks-from-app.sh, or run xtool-install.sh to install the app on your device using xtool."
+# iOS refuses to install an app that still has the static frameworks in it.
+APP_PATH="xtool/Streamify.app"
+bash scripts/remove-unused-frameworks-from-app.sh "$APP_PATH"
+
+if [[ "$wants_ipa" == "1" ]]; then
+  ipa_dir="$(mktemp -d "${ROOT_DIR}/xtool/ipa.XXXXXX")"
+  trap 'rm -rf "$ipa_dir"' EXIT
+  mkdir "${ipa_dir}/Payload"
+  cp -a "$APP_PATH" "${ipa_dir}/Payload/"
+  (cd "$ipa_dir" && zip -qry Streamify.ipa Payload)
+  mv -f "${ipa_dir}/Streamify.ipa" xtool/Streamify.ipa
+  echo "Ready to install: ${ROOT_DIR}/xtool/Streamify.ipa"
+else
+  echo "Ready to install: ${ROOT_DIR}/${APP_PATH}"
+fi

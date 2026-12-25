@@ -10,5 +10,4 @@ if [[ ${#install_args[@]} -eq 0 ]]; then
 fi
 
 bash "${ROOT_DIR}/scripts/xtool-build.sh"
-"${ROOT_DIR}/scripts/remove-unused-frameworks-from-app.sh" "${ROOT_DIR}/xtool/Streamify.app"
 xtool install "${install_args[@]}" "${ROOT_DIR}/xtool/Streamify.app"
