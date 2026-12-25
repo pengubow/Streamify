@@ -9,6 +9,10 @@ final class PlayerPresenter {
 
     func present(_ session: PlayerSession, _ downloads: DownloadsModel) {
         guard current == nil, let top = Self.topController else { return session.close() }
+        // A question that was just answered has to be gone first, or the player would leave together with it.
+        guard !(top is UIAlertController), top.presentedViewController == nil else {
+            return DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { self.present(session, downloads) }
+        }
         let controller = PlayerController(session: session, downloads: downloads)
         current = controller
         AppDelegate.isPlayerOpen = true

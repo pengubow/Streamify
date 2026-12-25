@@ -160,9 +160,8 @@ final class PlayerSession: ObservableObject {
         files = try await services.database.files(for: ref).filter {
             $0.kind == .video && FileManager.default.fileExists(atPath: services.content.appendingPathComponent($0.path).path)
         }
-        // A download that was finished after it was picked has a file with the same ID. And a stream that was
-        // downloaded before is played from the phone.
-        var pick = files.first { file in file.id == saved || chosen.map { file.stream?.isSameFile(as: $0.identity) == true } == true }
+        // A download that was finished after it was picked has a file with the same ID.
+        var pick = files.first { $0.id == saved }
         var running: (download: Download, transfer: Transfer)?
         if chosen == nil, pick == nil {
             if let saved { running = try await services.downloads.running(for: ref, id: saved) }
@@ -357,7 +356,7 @@ final class PlayerSession: ObservableObject {
     }
 
     func choose(_ option: StreamOption) {
-        guard option.url != stream?.url, file?.stream?.isSameFile(as: option.identity) != true else { return }
+        guard option.url != stream?.url else { return }
         let position = clock.position
         save()
         // Shown right away. Opening it takes a moment.

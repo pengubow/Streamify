@@ -434,6 +434,8 @@ private struct PlayerPanel: View {
     @ObservedObject var session: PlayerSession
     @Binding var tab: PanelTab
     let onPick: () -> Void
+    @EnvironmentObject private var downloads: DownloadsModel
+    @State private var choice: SourceChoice?
 
     var body: some View {
         VStack(spacing: 10) {
@@ -452,14 +454,14 @@ private struct PlayerPanel: View {
                         }
                     case .quality:
                         ForEach(session.files) { file in
-                            row(PickLabel(title: BadgeText(file), details: "Downloaded", mark: "play.fill", isOn: file.id == session.file?.id)) {
-                                onPick()
-                                session.choose(file)
-                            }
+                            row(PickLabel(title: BadgeText(file), details: "Downloaded", mark: "play.fill", isOn: file.id == session.file?.id)) { play(file) }
                         }
                         VersionGroups(options: session.options.filter(\.isReady), ref: session.ref, current: session.stream?.url, inset: 10) { option in
-                            onPick()
-                            session.choose(option)
+                            if case .done(let file)? = downloads.version(option, of: session.ref) {
+                                choice = SourceChoice(playDownload: { play(file) }, stream: { stream(option) })
+                            } else {
+                                stream(option)
+                            }
                         }
                     }
                 }
@@ -469,6 +471,17 @@ private struct PlayerPanel: View {
         .frame(width: 330)
         .frame(maxHeight: .infinity)
         .glass(in: RoundedRectangle(cornerRadius: 28, style: .continuous), darkness: 0.68)
+        .asksForSource($choice)
+    }
+
+    private func play(_ file: MediaFile) {
+        onPick()
+        session.choose(file)
+    }
+
+    private func stream(_ option: StreamOption) {
+        onPick()
+        session.choose(option)
     }
 
     private func row(_ label: PickLabel, action: @escaping () -> Void) -> some View {

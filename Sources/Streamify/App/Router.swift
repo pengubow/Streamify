@@ -21,6 +21,7 @@ final class Router: ObservableObject {
     /// The poster that the open card came from.
     @Published private(set) var hiddenSource: String?
     @Published var picking: VersionRequest?
+    @Published var choosing: SourceChoice?
     @Published var isSearching = false
     /// The title whose first episode is being looked up, so its Play button can show that.
     @Published private(set) var starting: String?
@@ -66,7 +67,11 @@ final class Router: ObservableObject {
     /// `saved` is the ID of a certain download, and `stream` a version that was picked by hand.
     func play(_ title: Title, _ ref: MediaRef? = nil, stream: StreamOption? = nil, saved: String? = nil) {
         if let ref = ref ?? (title.kind == .movie ? MediaRef(titleId: title.id) : nil) {
-            player.present(PlayerSession(title: title, ref: ref, chosen: stream, saved: saved, services: services), downloads)
+            let start = { [player, services, downloads] (stream: StreamOption?, saved: String?) in
+                player.present(PlayerSession(title: title, ref: ref, chosen: stream, saved: saved, services: services), downloads)
+            }
+            guard let stream, case .done(let file)? = downloads.version(stream, of: ref) else { return start(stream, saved) }
+            choosing = SourceChoice(playDownload: { start(nil, file.id) }, stream: { start(stream, nil) })
             return
         }
         guard starting == nil else { return }

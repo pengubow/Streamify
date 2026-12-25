@@ -56,6 +56,7 @@ struct Prompts: ViewModifier {
             .sheet(item: Binding(get: { isInFront ? router.picking : nil }, set: { router.picking = $0 })) { request in
                 VersionPicker(request: request).foregroundStyle(.white).tint(.white).preferredColorScheme(.dark).sheetStyle()
             }
+            .asksForSource(Binding(get: { isInFront ? router.choosing : nil }, set: { router.choosing = $0 }))
             .alert(downloads.problem ?? router.problem ?? "", isPresented: Binding(
                 get: { isInFront && (downloads.problem != nil || router.problem != nil) },
                 set: { if !$0 { downloads.problem = nil; router.problem = nil } }

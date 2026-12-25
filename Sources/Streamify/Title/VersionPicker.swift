@@ -12,6 +12,23 @@ struct VersionRequest: Identifiable {
     var id: String { ref.key }
 }
 
+/// Asked when a version is picked from the online ones, but is on the phone too.
+struct SourceChoice {
+    let playDownload: () -> Void
+    let stream: () -> Void
+}
+
+extension View {
+    func asksForSource(_ choice: Binding<SourceChoice?>) -> some View {
+        let isAsking = Binding(get: { choice.wrappedValue != nil }, set: { if !$0 { choice.wrappedValue = nil } })
+        return alert("Already downloaded", isPresented: isAsking, presenting: choice.wrappedValue) { choice in
+            Button("Play download", action: choice.playDownload)
+            Button("Stream", action: choice.stream)
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("This version is on your phone. Play it from there, or stream it?") }
+    }
+}
+
 /// Looks up every version of a movie or episode and lets one be picked.
 struct VersionPicker: View {
     let request: VersionRequest
