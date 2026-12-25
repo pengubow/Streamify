@@ -27,7 +27,8 @@ final class CardController: UIViewController, UIGestureRecognizerDelegate {
 
     private let dim = UIView()
     private let card = UIView()
-    private let cover = UIImageView()
+    /// Looks like the poster and lies on top of the page while the card is small.
+    private var cover: UIHostingController<AnyView>?
     private var phase = Phase.small
     private weak var scroll: UIScrollView?
     private var startedAtTop = false
@@ -59,21 +60,31 @@ final class CardController: UIViewController, UIGestureRecognizerDelegate {
         card.backgroundColor = UIColor(white: 0.055, alpha: 1)
         card.clipsToBounds = true
         card.layer.cornerCurve = .continuous
-        cover.contentMode = .scaleAspectFill
-        cover.clipsToBounds = true
-        cover.image = CardPlace.named(source)?.picture()
         view.addSubview(dim)
         view.addSubview(card)
         addChild(page)
         page.view.backgroundColor = .clear
         card.addSubview(page.view)
-        card.addSubview(cover)
         page.didMove(toParent: self)
+        if let place = CardPlace.named(source) {
+            let cover = UIHostingController(rootView: Self.cover(of: place))
+            cover.view.backgroundColor = .clear
+            cover.view.isUserInteractionEnabled = false
+            cover.view.accessibilityElementsHidden = true
+            addChild(cover)
+            card.addSubview(cover.view)
+            cover.didMove(toParent: self)
+            self.cover = cover
+        }
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(pulled))
         pan.maximumNumberOfTouches = 1
         pan.delegate = self
         card.addGestureRecognizer(pan)
+    }
+
+    private static func cover(of place: CardPlace) -> AnyView {
+        AnyView(place.cover().foregroundStyle(.white).tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea())
     }
 
     override func viewDidLayoutSubviews() {
@@ -127,7 +138,7 @@ final class CardController: UIViewController, UIGestureRecognizerDelegate {
             card.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
             card.alpha = 0
             card.layer.cornerRadius = Self.edgeRadius
-            cover.isHidden = true
+            cover?.view.isHidden = true
             return
         }
         let scale = frame.width / view.bounds.width
@@ -136,19 +147,23 @@ final class CardController: UIViewController, UIGestureRecognizerDelegate {
         card.transform = CGAffineTransform(scaleX: scale, y: scale)
         card.alpha = 1
         card.layer.cornerRadius = place.radius / scale
-        cover.isHidden = false
-        cover.frame = card.bounds
+        // Laid out at the size of the poster and enlarged with the card, so it is sharp and in place when it lands.
+        cover?.view.isHidden = false
+        cover?.view.bounds = CGRect(origin: .zero, size: frame.size)
+        cover?.view.transform = CGAffineTransform(scaleX: 1 / scale, y: 1 / scale)
+        cover?.view.center = CGPoint(x: card.bounds.midX, y: card.bounds.midY)
     }
 
     // Opening and closing
 
     private func open() {
         phase = .open
+        findScroll()
         UIView.animate(withDuration: 0.1) { self.card.alpha = 1 } completion: { _ in self.onCover() }
         UIView.animate(withDuration: 0.5, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
             self.placeOpen()
         }
-        UIView.animate(withDuration: 0.24, delay: 0.04, options: .allowUserInteraction) { self.cover.alpha = 0 }
+        UIView.animate(withDuration: 0.24, delay: 0.04, options: .allowUserInteraction) { self.cover?.view.alpha = 0 }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             if self?.phase == .open { self?.state.isOpen = true }
         }
@@ -159,7 +174,9 @@ final class CardController: UIViewController, UIGestureRecognizerDelegate {
         phase = .closing
         view.isUserInteractionEnabled = false
         state.isOpen = false
-        UIView.animate(withDuration: 0.2, delay: 0.04) { self.cover.alpha = 1 }
+        // My List or the progress may have changed since the card opened.
+        if let place = CardPlace.named(source) { cover?.rootView = Self.cover(of: place) }
+        UIView.animate(withDuration: 0.2, delay: 0.04) { self.cover?.view.alpha = 1 }
         UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0, options: .beginFromCurrentState) {
             self.placeSmall()
         } completion: { _ in
@@ -177,8 +194,7 @@ final class CardController: UIViewController, UIGestureRecognizerDelegate {
         let moved = pan.translation(in: view)
         switch pan.state {
         case .began:
-            // Looked up every time, because picking a similar title replaces the page.
-            scroll = Self.mainScroll(in: page.view, height: view.bounds.height * 0.6)
+            findScroll()
             startedAtTop = isAtTop
         case .changed where phase == .open:
             let speed = pan.velocity(in: view)
@@ -222,6 +238,13 @@ final class CardController: UIViewController, UIGestureRecognizerDelegate {
         )
         card.transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: shift.x, ty: shift.y)
         dim.alpha = 0.75 - 0.5 * min(1, down / (view.bounds.height * 0.5))
+    }
+
+    /// Looked up at every touch, because picking a similar title replaces the page.
+    private func findScroll() {
+        scroll = Self.mainScroll(in: page.view, height: view.bounds.height * 0.6)
+        // Scrolling back up stops at the top. Otherwise the artwork would slide down and leave a gap above it.
+        scroll?.bounces = false
     }
 
     private var isAtTop: Bool { scroll.map { $0.contentOffset.y <= 1 - $0.adjustedContentInset.top } ?? true }

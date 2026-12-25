@@ -8,7 +8,8 @@ final class CardPlace {
 
     fileprivate var proxy: GeometryProxy?
     fileprivate(set) var radius: CGFloat = 0
-    fileprivate(set) var picture: (() -> UIImage?) = { nil }
+    /// A copy of the view with its texts and buttons, for the card to turn into.
+    fileprivate(set) var cover: () -> AnyView = { AnyView(EmptyView()) }
 
     static func named(_ id: String) -> CardPlace? { all.object(forKey: id as NSString) }
 
@@ -19,8 +20,8 @@ final class CardPlace {
     }
 
     /// Runs whenever the view is drawn, so a poster that gets another title is found under its new name.
-    fileprivate func remember(_ id: String, _ proxy: GeometryProxy, _ radius: CGFloat, _ picture: @escaping () -> UIImage?) -> Color {
-        (self.proxy, self.radius, self.picture) = (proxy, radius, picture)
+    fileprivate func remember(_ id: String, _ proxy: GeometryProxy, _ radius: CGFloat, _ cover: @escaping () -> AnyView) -> Color {
+        (self.proxy, self.radius, self.cover) = (proxy, radius, cover)
         Self.all.setObject(self, forKey: id as NSString)
         return .clear
     }
@@ -29,7 +30,7 @@ final class CardPlace {
 private struct CardSource: ViewModifier {
     let id: String
     let radius: CGFloat
-    let picture: () -> UIImage?
+    let cover: () -> AnyView
     @State private var place = CardPlace()
     @EnvironmentObject private var router: Router
 
@@ -37,15 +38,13 @@ private struct CardSource: ViewModifier {
         content
             // The card takes the place of the poster while it is open.
             .opacity(router.hiddenSource == id ? 0 : 1)
-            .background(GeometryReader { place.remember(id, $0, radius, picture) })
+            .background(GeometryReader { place.remember(id, $0, radius, cover) })
     }
 }
 
 extension View {
-    /// The card opened with the same id grows out of this view and goes back into it.
-    func cardSource(
-        _ id: String, radius: CGFloat = Metrics.posterRadius, artwork: String?, size: Artwork.Size = .poster, length: CGFloat = Metrics.posterWidth * 1.5
-    ) -> some View {
-        modifier(CardSource(id: id, radius: radius) { ImageStore.shared.shown(artwork, size: size, length: length) })
+    /// The card opened with the same id grows out of this view and goes back into it. `cover` has to look the same as the view.
+    func cardSource(_ id: String, radius: CGFloat = Metrics.posterRadius, @ViewBuilder cover: @escaping () -> some View) -> some View {
+        modifier(CardSource(id: id, radius: radius) { AnyView(cover()) })
     }
 }

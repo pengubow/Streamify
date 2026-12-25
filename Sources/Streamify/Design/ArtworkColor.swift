@@ -103,17 +103,24 @@ final class ArtworkTint: ObservableObject {
     private static var known: [String: UIColor] = [:]
     private var current: String?
 
-    func load(_ artwork: String?, size: Artwork.Size) async {
-        guard let artwork, artwork != current else { return }
-        current = artwork
-        if let saved = Self.known[artwork] {
-            color = saved
+    /// Uses the first picture that loads.
+    func load(_ artworks: [String?]) async {
+        for artwork in artworks.compactMap({ $0 }) {
+            if artwork == current { return }
+            if let saved = Self.known[artwork] {
+                current = artwork
+                color = saved
+                return
+            }
+            let image = await ImageStore.shared.image(artwork, size: .poster, length: Poster.length)
+            guard !Task.isCancelled else { return }
+            guard let image else { continue }
+            let picked = await Task.detached(priority: .userInitiated) { ArtworkColor.pick(from: image) }.value
+            Self.known[artwork] = picked
+            guard !Task.isCancelled else { return }
+            current = artwork
+            color = picked
             return
         }
-        guard let url = Artwork.url(for: artwork, size: size, contentDirectory: AppServices.contentFolder),
-              let image = await ImageStore.shared.image(url, pixels: 160) else { return }
-        let picked = await Task.detached(priority: .userInitiated) { ArtworkColor.pick(from: image) }.value
-        Self.known[artwork] = picked
-        if current == artwork { color = picked }
     }
 }

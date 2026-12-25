@@ -15,6 +15,7 @@ struct HomeScreen: View {
     @StateObject private var tint = ArtworkTint()
     @State private var scroll = ScrollPosition()
     @State private var isCompact = false
+    @Environment(\.scenePhase) private var phase
     private let space = "home"
 
     var body: some View {
@@ -26,18 +27,32 @@ struct HomeScreen: View {
                 .accessibilityHidden(router.isSearching)
             HomeBarAndSearch(services: services, trending: model.trending, isCompact: isCompact, tint: tint.color)
         }
-        .task(id: model.featured?.poster) {
-            let title = model.featured
-            await tint.load(title?.cover ?? title?.poster ?? title?.backdrop, size: .poster)
+        .task(id: model.featured?.title.id) {
+            let title = model.featured?.title
+            await tint.load([title?.cover, title?.poster, title?.backdrop])
+        }
+        .task(id: isCycling) {
+            while isCycling {
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                guard !Task.isCancelled else { return }
+                // Further down the change would only be seen as a flicker of the background.
+                if scroll.offset < 300, !AppDelegate.isPlayerOpen { await model.showAnother() }
+            }
         }
     }
+
+    /// The main card only changes while someone can see it.
+    private var isCycling: Bool { phase == .active && router.tab == .home && !router.isCardOpen && !router.isSearching && router.picking == nil }
 
     private var feed: some View {
         ScrollViewReader { reader in
             ScrollView(showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 30) {
                     if let featured = model.featured {
-                        FeaturedCard(title: featured, isInList: model.list.contains { $0.id == featured.id }).id("top")
+                        FeaturedCard(featured: featured, isInList: isInList(featured.title)).id("top")
+                    } else if !model.trending.isEmpty {
+                        RoundedRectangle(cornerRadius: 26, style: .continuous).fill(Color.row)
+                            .aspectRatio(HomeModel.Featured.ratio, contentMode: .fit).padding(.horizontal, Metrics.edge)
                     } else if let problem = model.problem {
                         Message(icon: "wifi.slash", text: problem, button: ("Try again", { Task { await model.refresh(force: true) } })).padding(.top, 140)
                     }

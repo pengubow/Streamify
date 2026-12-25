@@ -60,17 +60,20 @@ private struct Row<Details: View, Actions: View>: View {
     @ViewBuilder let actions: Actions
     @EnvironmentObject private var router: Router
 
+    private var thumbnail: some View {
+        Color.row
+            .frame(width: 128, height: 72)
+            .overlay { Picture(artwork: DownloadsModel.picture(title, episode), size: .still, length: 128) }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
     var body: some View {
         HStack(spacing: 14) {
             Button {
                 if canPlay { router.play(title, ref) } else { router.open(title, from: "download/\(ref.key)", at: ref) }
             } label: {
                 HStack(spacing: 14) {
-                    Color.row
-                        .frame(width: 128, height: 72)
-                        .overlay { Picture(artwork: DownloadsModel.picture(title, episode), size: .still, length: 128) }
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .cardSource("download/\(ref.key)", radius: 12, artwork: DownloadsModel.picture(title, episode), size: .still, length: 128)
+                    thumbnail.cardSource("download/\(ref.key)", radius: 12) { thumbnail }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title.name).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                         if let label = ref.episodeLabel {

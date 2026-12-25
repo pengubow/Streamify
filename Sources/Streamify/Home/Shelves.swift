@@ -54,7 +54,7 @@ struct PosterButton: View {
     var body: some View {
         Button(action: open) { Poster(title: title, width: width) }
         .buttonStyle(PressStyle())
-        .cardSource(source, artwork: title.poster, length: (width ?? 130) * 1.5)
+        .cardSource(source) { Poster(title: title, width: width) }
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.posterRadius, style: .continuous))
         .contextMenu { TitleMenu(title: title, isInList: isInList, onInfo: open) }
     }
@@ -98,23 +98,9 @@ struct WatchingCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Button { router.play(item.title, item.progress.ref) } label: {
-                Poster(title: item.title)
-                    .overlay(LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom).clipShape(RoundedRectangle(cornerRadius: Metrics.posterRadius, style: .continuous)))
-                    .overlay {
-                        // Not glass: one blur for every card in a row would cost frames while scrolling.
-                        Image(systemName: "play.fill")
-                            .font(.system(size: 18))
-                            .frame(width: 46, height: 46)
-                            .background(.black.opacity(0.55), in: Circle())
-                            .overlay(Circle().strokeBorder(.white.opacity(0.3), lineWidth: 1))
-                    }
-                    .overlay(alignment: .bottom) {
-                        if item.progress.fraction > 0 { ProgressLine(value: item.progress.fraction).padding(10) }
-                    }
-            }
+            Button { router.play(item.title, item.progress.ref) } label: { WatchingPoster(item: item) }
             .buttonStyle(PressStyle())
-            .cardSource(source, artwork: item.title.poster)
+            .cardSource(source) { WatchingPoster(item: item) }
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.posterRadius, style: .continuous))
             .contextMenu {
                 TitleMenu(title: item.title, isInList: isInList, ref: item.progress.ref) { router.open(item.title, from: source, at: item.progress.ref) }
@@ -146,45 +132,98 @@ struct WatchingCard: View {
     }
 }
 
+private struct WatchingPoster: View {
+    let item: ContinueItem
+
+    var body: some View {
+        Poster(title: item.title)
+            .overlay(LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom).clipShape(RoundedRectangle(cornerRadius: Metrics.posterRadius, style: .continuous)))
+            .overlay {
+                // Not glass: one blur for every card in a row would cost frames while scrolling.
+                Image(systemName: "play.fill")
+                    .font(.system(size: 18))
+                    .frame(width: 46, height: 46)
+                    .background(.black.opacity(0.55), in: Circle())
+                    .overlay(Circle().strokeBorder(.white.opacity(0.3), lineWidth: 1))
+            }
+            .overlay(alignment: .bottom) {
+                if item.progress.fraction > 0 { ProgressLine(value: item.progress.fraction).padding(10) }
+            }
+    }
+}
+
+/// The main card on Home.
 struct FeaturedCard: View {
-    let title: Title
+    let featured: HomeModel.Featured
     let isInList: Bool
     @EnvironmentObject private var router: Router
 
+    private var title: Title { featured.title }
     private var source: String { "featured/\(title.id)" }
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 26, style: .continuous) }
 
     var body: some View {
-        Button { router.open(title, from: source) } label: {
-            Color.row
-                .aspectRatio(3 / 4, contentMode: .fit)
-                .overlay { Picture(artwork: title.cover ?? title.backdrop ?? title.poster, size: .largePoster, length: 560) }
-                .overlay(LinearGradient(stops: [.init(color: .clear, location: 0.42), .init(color: .black.opacity(0.5), location: 0.68), .init(color: .black.opacity(0.9), location: 1)], startPoint: .top, endPoint: .bottom))
-                .clipShape(shape)
-                .overlay(shape.strokeBorder(.white.opacity(0.14), lineWidth: 1))
-                .contentShape(shape)
-        }
-        .buttonStyle(PressStyle(scale: 0.98))
-        .accessibilityLabel(title.name)
-        .contentShape(.contextMenuPreview, shape)
-        .contextMenu { TitleMenu(title: title, isInList: isInList) { router.open(title, from: source) } }
-        .overlay(alignment: .bottom) {
-            VStack(spacing: 12) {
-                VStack(spacing: 10) {
-                    TitleLogo(title: title)
-                    Text(title.summary()).font(.system(size: 15, weight: .medium)).foregroundStyle(.white.opacity(0.82))
-                }
-                .allowsHitTesting(false)
-                HStack(spacing: 10) {
-                    PillButton(title: "Play", icon: "play.fill", isSolid: true, isBusy: router.starting == title.id) { router.play(title) }
-                    PillButton(title: "My List", icon: isInList ? "checkmark" : "plus") { router.toggleList(title, isInList: isInList) }
+        Button(action: open) { FeaturedArtwork(title: title).contentShape(shape) }
+            .buttonStyle(PressStyle(scale: 0.98))
+            .accessibilityLabel(title.name)
+            .contentShape(.contextMenuPreview, shape)
+            .contextMenu { TitleMenu(title: title, isInList: isInList, ref: featured.ref, onInfo: open) }
+            .overlay(alignment: .bottom) {
+                FeaturedDetails(featured: featured, isInList: isInList, isBusy: router.starting == title.id) {
+                    router.play(title, featured.ref)
+                } toggleList: {
+                    router.toggleList(title, isInList: isInList)
                 }
             }
-            .padding(18)
-        }
-        .cardSource(source, radius: 26, artwork: title.cover ?? title.backdrop ?? title.poster, size: .largePoster, length: 560)
-        .shadow(color: .black.opacity(0.35), radius: 22, y: 12)
-        .padding(.horizontal, Metrics.edge)
+            .cardSource(source, radius: 26) {
+                FeaturedArtwork(title: title).overlay(alignment: .bottom) {
+                    FeaturedDetails(featured: featured, isInList: isInList, isBusy: false, play: {}, toggleList: {})
+                }
+            }
+            .shadow(color: .black.opacity(0.35), radius: 22, y: 12)
+            .padding(.horizontal, Metrics.edge)
     }
 
-    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 26, style: .continuous) }
+    private func open() { router.open(title, from: source) }
+}
+
+private struct FeaturedArtwork: View {
+    let title: Title
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        Color.row
+            .aspectRatio(HomeModel.Featured.ratio, contentMode: .fit)
+            .overlay {
+                Picture(artworks: HomeModel.Featured.artworks(of: title), size: .largePoster, length: HomeModel.Featured.length).id(title.id).transition(.opacity)
+            }
+            .overlay(LinearGradient(stops: [.init(color: .clear, location: 0.42), .init(color: .black.opacity(0.5), location: 0.68), .init(color: .black.opacity(0.9), location: 1)], startPoint: .top, endPoint: .bottom))
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.14), lineWidth: 1))
+    }
+}
+
+private struct FeaturedDetails: View {
+    let featured: HomeModel.Featured
+    let isInList: Bool
+    let isBusy: Bool
+    let play: () -> Void
+    let toggleList: () -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            VStack(spacing: 10) {
+                TitleLogo(title: featured.title)
+                Text(featured.title.summary()).font(.system(size: 15, weight: .medium)).foregroundStyle(.white.opacity(0.82))
+            }
+            .id(featured.title.id)
+            .transition(.opacity)
+            .allowsHitTesting(false)
+            HStack(spacing: 10) {
+                PillButton(title: featured.ref == nil ? "Play" : "Resume", icon: "play.fill", isSolid: true, isBusy: isBusy, action: play)
+                PillButton(title: "My List", icon: isInList ? "checkmark" : "plus", action: toggleList)
+            }
+        }
+        .padding(18)
+    }
 }

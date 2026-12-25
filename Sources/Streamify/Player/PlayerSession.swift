@@ -454,7 +454,7 @@ final class PlayerSession: ObservableObject {
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
         ]
         if let label = ref.episodeLabel { info[MPMediaItemPropertyArtist] = "\(title.name) · \(label)" }
-        if let url = Artwork.url(for: title.poster, size: .poster, contentDirectory: services.content), let image = ImageStore.shared.cached(url, pixels: Int(Metrics.posterWidth * 1.5 * UIScreen.main.scale)) {
+        if let image = title.poster.flatMap({ ImageStore.shared.cached($0, size: .poster, length: Poster.length) }) {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info

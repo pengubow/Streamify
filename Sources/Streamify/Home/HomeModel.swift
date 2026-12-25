@@ -1,6 +1,7 @@
 import Combine
 import Foundation
 import StreamifyCore
+import SwiftUI
 
 @MainActor
 final class HomeModel: ObservableObject {
@@ -9,17 +10,30 @@ final class HomeModel: ObservableObject {
         var titles: [Title]
     }
 
+    /// What the main card shows.
+    struct Featured: Equatable {
+        static let ratio: CGFloat = 3 / 4
+        static let length: CGFloat = 560
+        /// Large pictures of a title, the best one first.
+        static func artworks(of title: Title) -> [String] { [title.cover, title.backdrop, title.poster].compactMap { $0 } }
+
+        let title: Title
+        /// Where to go on, when it comes from Continue Watching.
+        var ref: MediaRef?
+    }
+
     @Published private(set) var watching: [ContinueItem] = []
     @Published private(set) var list: [Title] = []
     @Published private(set) var trending: [Title] = []
     @Published private(set) var genres: [Row] = []
-    @Published private(set) var featured: Title?
+    @Published private(set) var featured: Featured?
     @Published private(set) var problem: String?
 
     private let services: AppServices
     private var feeds: [String: [Title]] = [:]
     private var genreTasks: [Task<Void, Never>] = []
-    private var featuredTask: Task<Void, Never>?
+    private var firstPick: Task<Void, Never>?
+    private var recentlyFeatured: [String] = []
     private var settingsWatcher: AnyCancellable?
 
     init(services: AppServices) {
@@ -29,7 +43,7 @@ final class HomeModel: ObservableObject {
         follow(database.observeList()) { $0.list = $1 }
         follow(database.observeFeed(FeedKind.trending.name)) { model, feed in
             model.trending = feed.titles
-            model.pickFeatured()
+            model.showFirst()
         }
         // Also runs right away with the current values.
         settingsWatcher = services.settings.$genres.combineLatest(services.settings.$tmdbKey)
@@ -99,21 +113,43 @@ final class HomeModel: ObservableObject {
         }
     }
 
-    private func pickFeatured() {
-        guard let first = trending.first(where: { $0.backdrop != nil || $0.poster != nil }), first.id != featured?.id else { return }
-        if featured == nil { featured = first }
-        featuredTask?.cancel()
-        let database = services.database, catalog = services.catalog
-        featuredTask = Task { [weak self] in
-            // Brings the logo and the poster without lettering.
-            try? await catalog.open(first)
-            do {
-                for try await title in database.observeTitle(first.id) {
-                    guard let self, !Task.isCancelled else { return }
-                    if let title { self.featured = title }
-                }
-            } catch {}
+    // The main card
+
+    private func showFirst() {
+        guard featured == nil, firstPick == nil, !trending.isEmpty else { return }
+        // One that was opened or shown before has its logo already, so the card is there right away.
+        if let ready = pick(where: { $0.detailsLoadedAt != nil }) {
+            show(ready)
+        } else {
+            firstPick = Task { await showAnother() }
         }
+    }
+
+    /// Changes the main card to something else, once everything on it has loaded.
+    func showAnother() async {
+        guard let next = pick(where: { _ in true }) else { return }
+        try? await services.catalog.loadDetails(of: next.title)
+        let title = (try? await services.database.title(next.title.id)) ?? next.title
+        if let logo = title.logo { _ = await ImageStore.shared.image(logo, size: .logo, length: TitleLogo.length) }
+        for artwork in Featured.artworks(of: title) {
+            if await ImageStore.shared.image(artwork, size: .largePoster, length: Featured.length) != nil { break }
+        }
+        guard !Task.isCancelled else { return }
+        withAnimation(.easeInOut(duration: 0.8)) { show(Featured(title: title, ref: next.ref)) }
+    }
+
+    private func show(_ next: Featured) {
+        featured = next
+        recentlyFeatured = recentlyFeatured.suffix(14) + [next.title.id]
+    }
+
+    /// Anything from Home at random. One time in ten it is something from Continue Watching.
+    private func pick(where isWanted: (Title) -> Bool) -> Featured? {
+        let started = watching.filter { $0.title.id != featured?.title.id && isWanted($0.title) }
+        if Double.random(in: 0..<1) < 0.1, let item = started.randomElement() { return Featured(title: item.title, ref: item.progress.ref) }
+        let all = (trending + genres.flatMap(\.titles)).filter { !Featured.artworks(of: $0).isEmpty && $0.id != featured?.title.id && isWanted($0) }
+        let title = all.filter { !recentlyFeatured.contains($0.id) }.randomElement() ?? all.randomElement()
+        return title.map { Featured(title: $0) }
     }
 }
 

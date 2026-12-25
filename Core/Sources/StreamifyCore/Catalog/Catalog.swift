@@ -50,6 +50,14 @@ public actor Catalog {
     }
 
     private func load(_ title: Title, season: Int?) async throws {
+        try await loadDetails(of: title, season: season)
+        guard let tmdbId = title.tmdbId else { return }
+        if let season { try await loadSeason(season, of: title.id) }
+        fillMissingSeasons(of: title.id, tmdbId: tmdbId)
+    }
+
+    /// Gets the logo, pictures and texts without the rest of a show's episodes. Does nothing when they are still fresh.
+    public func loadDetails(of title: Title, season: Int? = nil) async throws {
         try await database.saveSummaries([title])
         guard let tmdbId = title.tmdbId, let saved = try await database.title(title.id) else { return }
         let age = saved.detailsLoadedAt.map { Date().timeIntervalSince($0) } ?? .infinity
@@ -65,8 +73,6 @@ public actor Catalog {
                 if saved.detailsLoadedAt == nil { throw error }
             }
         }
-        if let season { try await loadSeason(season, of: title.id) }
-        fillMissingSeasons(of: title.id, tmdbId: tmdbId)
     }
 
     /// Loads one season now, for when it is picked before the background filling got to it.

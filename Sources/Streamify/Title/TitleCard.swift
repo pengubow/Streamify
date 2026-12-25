@@ -63,13 +63,15 @@ private struct TitlePage: View {
         .ignoresSafeArea()
         .onAppear { model.appear() }
         .onDisappear { model.disappear() }
-        .task(id: model.title.cover ?? model.title.poster) { await tint.load(model.title.cover ?? model.title.poster ?? model.title.backdrop, size: .poster) }
+        .task(id: model.title.cover ?? model.title.poster) { await tint.load([model.title.cover, model.title.poster, model.title.backdrop]) }
     }
 
     private var artwork: some View {
         Color.clear
             .aspectRatio(1 / 1.2, contentMode: .fit)
-            .overlay(alignment: .top) { Picture(artwork: model.title.cover ?? model.title.backdrop ?? model.title.poster, size: .largePoster, length: 600) }
+            // The small poster is already in memory and fills in until the large picture is there.
+            .overlay(alignment: .top) { Picture(artwork: model.title.poster, size: .poster, length: Poster.length) }
+            .overlay(alignment: .top) { Picture(artworks: HomeModel.Featured.artworks(of: model.title), size: .largePoster, length: HomeModel.Featured.length) }
             .clipped()
             .mask(LinearGradient(stops: [.init(color: .black, location: 0.5), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
     }

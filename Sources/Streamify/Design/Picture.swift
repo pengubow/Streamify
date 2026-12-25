@@ -29,10 +29,17 @@ final class ImageStore: @unchecked Sendable {
         memory.object(forKey: key(url, pixels) as NSString)
     }
 
-    /// The picture that a `Picture` with the same values is showing right now.
     @MainActor
-    func shown(_ artwork: String?, size: Artwork.Size, length: CGFloat) -> UIImage? {
+    func cached(_ artwork: String, size: Artwork.Size, length: CGFloat) -> UIImage? {
         Artwork.url(for: artwork, size: size, contentDirectory: AppServices.contentFolder).flatMap { cached($0, pixels: Int(length * UIScreen.main.scale)) }
+    }
+
+    @MainActor
+    func image(_ artwork: String, size: Artwork.Size, length: CGFloat) async -> UIImage? {
+        guard let url = Artwork.url(for: artwork, size: size, contentDirectory: AppServices.contentFolder) else { return nil }
+        let image = await image(url, pixels: Int(length * UIScreen.main.scale))
+        if image == nil { AppLog.write("Picture: \(url.lastPathComponent) (\(size.rawValue)) did not load") }
+        return image
     }
 
     func image(_ url: URL, pixels: Int) async -> UIImage? {
@@ -84,7 +91,7 @@ final class ImageStore: @unchecked Sendable {
         } else if url.isFileURL {
             source = CGImageSourceCreateWithURL(url as CFURL, nil)
         } else {
-            guard let (data, response) = try? await session.data(from: url), (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+            guard let data = await download(url) else { return nil }
             source = CGImageSourceCreateWithData(data as CFData, nil)
         }
         guard let source else { return nil }
@@ -94,11 +101,24 @@ final class ImageStore: @unchecked Sendable {
         ]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
     }
+
+    /// Tries once more after a hiccup of the connection, but not when the picture doesn't exist.
+    private func download(_ url: URL) async -> Data? {
+        for attempt in 0..<2 {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            guard let (data, response) = try? await session.data(from: url) else { continue }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 200 { return data }
+            if status < 500, status != 429 { return nil }
+        }
+        return nil
+    }
 }
 
 /// A picture that fills its frame. Shows nothing until it has loaded, or `missing` when there is none.
+/// With several, the first one that loads is used.
 struct Picture<Missing: View>: View {
-    let artwork: String?
+    let artworks: [String]
     let size: Artwork.Size
     /// The longest side in points.
     let length: CGFloat
@@ -107,28 +127,40 @@ struct Picture<Missing: View>: View {
     @State private var image: UIImage?
     @State private var hasFailed = false
 
-    private var url: URL? { Artwork.url(for: artwork, size: size, contentDirectory: AppServices.contentFolder) }
-    private var pixels: Int { Int(length * UIScreen.main.scale) }
+    init(artworks: [String?], size: Artwork.Size, length: CGFloat, fits: Bool = false, @ViewBuilder missing: () -> Missing) {
+        self.artworks = artworks.compactMap { $0 }.filter { !$0.isEmpty }
+        self.size = size
+        self.length = length
+        self.fits = fits
+        self.missing = missing()
+    }
+
+    init(artwork: String?, size: Artwork.Size, length: CGFloat, fits: Bool = false, @ViewBuilder missing: () -> Missing) {
+        self.init(artworks: [artwork], size: size, length: length, fits: fits, missing: missing)
+    }
 
     var body: some View {
-        let shown = image ?? url.flatMap { ImageStore.shared.cached($0, pixels: pixels) }
+        // A picture that is in memory is there from the first frame on.
+        let shown = image ?? artworks.first.flatMap { ImageStore.shared.cached($0, size: size, length: length) }
         ZStack {
             if let shown {
                 Image(uiImage: shown).resizable().aspectRatio(contentMode: fits ? .fit : .fill).transition(.opacity)
-            } else if url == nil || hasFailed {
+            } else if artworks.isEmpty || hasFailed {
                 missing
             }
         }
-        .task(id: url) {
-            image = nil
+        .task(id: artworks) {
             hasFailed = false
-            guard let url, ImageStore.shared.cached(url, pixels: pixels) == nil else { return }
-            let loaded = await ImageStore.shared.image(url, pixels: pixels)
-            guard !Task.isCancelled else { return }
-            withAnimation(.quick) {
-                image = loaded
-                hasFailed = loaded == nil
+            if artworks.isEmpty { image = nil }
+            // Stored even though `body` looks there too: it may have been loaded for someone else since this was drawn.
+            if let ready = artworks.first.flatMap({ ImageStore.shared.cached($0, size: size, length: length) }) { return image = ready }
+            // An earlier picture of the same title stays until a better one is here.
+            for artwork in artworks {
+                let loaded = await ImageStore.shared.image(artwork, size: size, length: length)
+                guard !Task.isCancelled else { return }
+                if let loaded { return withAnimation(.quick) { image = loaded } }
             }
+            hasFailed = image == nil
         }
         .accessibilityHidden(true)
     }
@@ -136,12 +168,18 @@ struct Picture<Missing: View>: View {
 
 extension Picture where Missing == EmptyView {
     init(artwork: String?, size: Artwork.Size, length: CGFloat, fits: Bool = false) {
-        self.init(artwork: artwork, size: size, length: length, fits: fits) { EmptyView() }
+        self.init(artworks: [artwork], size: size, length: length, fits: fits) { EmptyView() }
+    }
+
+    init(artworks: [String?], size: Artwork.Size, length: CGFloat) {
+        self.init(artworks: artworks, size: size, length: length) { EmptyView() }
     }
 }
 
 /// A 2:3 poster. The name only shows when there is no picture.
 struct Poster: View {
+    /// The same everywhere, so every place shares one picture in memory.
+    static let length: CGFloat = 195
     let title: Title
     var width: CGFloat? = Metrics.posterWidth
 
@@ -150,7 +188,7 @@ struct Poster: View {
             .aspectRatio(2 / 3, contentMode: .fit)
             .frame(width: width)
             .overlay {
-                Picture(artwork: title.poster, size: .poster, length: (width ?? 130) * 1.5) {
+                Picture(artwork: title.poster, size: .poster, length: Self.length) {
                     Text(title.name).font(.system(size: 15, weight: .semibold)).multilineTextAlignment(.center).padding(10)
                 }
             }
@@ -163,12 +201,13 @@ struct Poster: View {
 
 /// The title's own lettering from TMDB, or its name when there is none.
 struct TitleLogo: View {
+    static let length: CGFloat = 320
     let title: Title
     var height: CGFloat = 92
     var fontSize: CGFloat = 34
 
     var body: some View {
-        Picture(artwork: title.logo, size: .logo, length: 320, fits: true) {
+        Picture(artwork: title.logo, size: .logo, length: Self.length, fits: true) {
             Text(title.name)
                 .font(.system(size: fontSize, weight: .heavy))
                 .multilineTextAlignment(.center)
