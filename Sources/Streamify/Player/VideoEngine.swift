@@ -53,6 +53,10 @@ final class VideoEngine: NSObject {
     }
     private var absence = Absence.none
     private var returnCheck: Task<Void, Never>?
+    /// iOS switches the sound of a sleeping app off without telling it. mpv would go on with a dead output,
+    /// and the picture waits for the sound, so nothing would move.
+    private var mayHaveLostSound = false
+    private var movementCheck: Task<Void, Never>?
 
     var isPiPActive: Bool { pip?.isPictureInPictureActive ?? false }
     var canUsePiP: Bool { pip != nil }
@@ -65,7 +69,11 @@ final class VideoEngine: NSObject {
         for (name, action) in [
             (UIApplication.didEnterBackgroundNotification, { (engine: VideoEngine) in engine.leave() }),
             (UIApplication.willEnterForegroundNotification, { $0.comeBack() }),
-            (UIApplication.didBecomeActiveNotification, { $0.comeBack() })
+            (UIApplication.didBecomeActiveNotification, { engine in
+                engine.comeBack()
+                // A paused video leaves the sound to other apps until it is played.
+                if engine.state.isPlaying { engine.restoreSound() }
+            })
         ] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { if let self { action(self) } }
@@ -139,6 +147,7 @@ final class VideoEngine: NSObject {
 
     func close(then completion: @escaping @Sendable () -> Void) {
         returnCheck?.cancel()
+        movementCheck?.cancel()
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         pending = nil
@@ -162,9 +171,13 @@ final class VideoEngine: NSObject {
 
     func play() {
         if case .away = absence { absence = .away(wasPlaying: true) }
-        if case .returning = absence { absence = .returning(wasPlaying: true) } else { mpv?.set("pause", "no") }
+        if case .returning = absence { absence = .returning(wasPlaying: true) } else {
+            restoreSound()
+            mpv?.set("pause", "no")
+        }
         if state.hasEnded { seek(to: 0) }
         state.isPlaying = true
+        checkMovement()
         pip?.invalidatePlaybackState()
     }
 
@@ -173,6 +186,8 @@ final class VideoEngine: NSObject {
         if case .returning = absence { absence = .returning(wasPlaying: false) }
         mpv?.set("pause", "yes")
         state.isPlaying = false
+        // Without sound, iOS soon puts the app to sleep.
+        if UIApplication.shared.applicationState == .background { mayHaveLostSound = true }
         pip?.invalidatePlaybackState()
     }
 
@@ -273,10 +288,43 @@ final class VideoEngine: NSObject {
         pip?.invalidatePlaybackState()
     }
 
+    // Sound
+
+    /// Call when iOS gives the sound to something else, like a call or another app.
+    func soundWasTaken() { mayHaveLostSound = true }
+
+    private func restoreSound() {
+        guard mayHaveLostSound, let mpv else { return }
+        guard UIApplication.shared.applicationState != .background else {
+            // A new output would let go of the sound first, and iOS might not give it back in the background.
+            do { try AVAudioSession.sharedInstance().setActive(true) } catch { AppLog.write("Player: no sound in the background: \(error.localizedDescription)") }
+            return
+        }
+        mayHaveLostSound = false
+        AppLog.write("Player: new sound output")
+        // mpv switches the sound of the app on again when it makes the new one.
+        mpv.command("ao-reload")
+    }
+
+    /// Notices when nothing moves after pressing play, and tries a new sound output once.
+    private func checkMovement() {
+        movementCheck?.cancel()
+        let start = state.position
+        movementCheck = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled, let self, case .none = self.absence, self.hasStarted, self.state.isPlaying, !self.state.hasEnded,
+                  !self.isSeeking, !self.isWaitingForData, abs(self.state.position - start) < 1 else { return }
+            AppLog.write("Player: nothing moves after pressing play")
+            self.mayHaveLostSound = true
+            self.restoreSound()
+        }
+    }
+
     // Background
 
     /// iOS takes the video decoder away in the background, so video is switched off and only sound could go on.
     private func leave() {
+        if !isPiPActive || !state.isPlaying { mayHaveLostSound = true }
         guard mpv != nil, !isPiPActive, !isPiPBusy else { return }
         if case .away = absence { return }
         returnCheck?.cancel()
@@ -361,6 +409,8 @@ extension VideoEngine: @preconcurrency AVPictureInPictureControllerDelegate {
 
     func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
         isPiPBusy = false
+        // It went on playing, so the app was never asleep.
+        if state.isPlaying { mayHaveLostSound = false }
     }
 
     func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {

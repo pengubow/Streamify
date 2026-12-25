@@ -488,6 +488,7 @@ final class PlayerSession: ObservableObject {
                 guard let self else { return }
                 if hasBegun {
                     self.wasInterrupted = self.engine.state.isPlaying
+                    self.engine.soundWasTaken()
                     self.engine.pause()
                 } else if self.wasInterrupted {
                     self.wasInterrupted = false
