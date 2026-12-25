@@ -1,5 +1,5 @@
 import Foundation
-import GRDB
+internal import GRDB
 
 protocol Record: Codable, FetchableRecord, PersistableRecord, Sendable {}
 

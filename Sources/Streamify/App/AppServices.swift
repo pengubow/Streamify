@@ -1,0 +1,82 @@
+import Foundation
+import Network
+import StreamifyCore
+
+/// Everything behind the screens, created once at launch.
+@MainActor
+final class AppServices {
+    let settings: AppSettings
+    let database: AppDatabase
+    let catalog: Catalog
+    let streams: StreamFinder
+    let intros: IntroDB
+    let downloads: DownloadQueue
+    let background: BackgroundFetcher
+    let content: URL
+    /// Streams are kept here while they play, and removed afterwards.
+    let streamCache: URL
+    private let network = NWPathMonitor()
+
+    init() throws {
+        let files = FileManager.default
+        let documents = files.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Streamify")
+        CoreLog.write = { AppLog.write($0) }
+
+        settings = AppSettings()
+        let content = documents.appendingPathComponent("Content")
+        self.content = content
+        streamCache = files.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Streams")
+        try? files.removeItem(at: streamCache)
+        try files.createDirectory(at: content, withIntermediateDirectories: true)
+
+        let database = try AppDatabase.open(at: support.appendingPathComponent("library.sqlite"))
+        self.database = database
+        let keys = AppSettings.shared
+        let catalog = Catalog(database: database, client: TMDBClient(key: { keys.value.tmdbKey }))
+        self.catalog = catalog
+        let streams = StreamFinder(database: database, catalog: catalog, torrentio: Torrentio(account: { keys.value.debrid }))
+        self.streams = streams
+        intros = IntroDB(database: database, catalog: catalog)
+        let background = BackgroundFetcher(content: content)
+        self.background = background
+        let downloads = DownloadQueue(
+            database: database, content: content,
+            link: { streams.link(for: $0.stream, ref: $0.ref, first: $0.url) },
+            options: {
+                var options = Transfer.Options(keepsWholeFile: true)
+                options.connections = keys.value.connections
+                return options
+            },
+            background: background
+        )
+        self.downloads = downloads
+        background.whenPartEnds { await downloads.partEnded($0, isOnDisk: $1) }
+
+        network.pathUpdateHandler = { path in
+            let isOnline = path.status == .satisfied
+            Task { await downloads.connectionChanged(isOnline: isOnline) }
+        }
+    }
+
+    /// Imports a 1.x library when there is one, then picks up unfinished downloads.
+    func start() async {
+        do {
+            let importer = OldDataImporter(documents: content.deletingLastPathComponent(), database: database)
+            if let report = try await importer.run() {
+                AppLog.write("Import: \(report.titles) titles, \(report.progress) progress, \(report.files) files, \(report.downloads) downloads")
+                report.skipped.forEach { AppLog.write("Import skipped: \($0)") }
+            }
+        } catch {
+            AppLog.write("Import failed, nothing was changed: \(error)")
+        }
+        do {
+            try await downloads.removeLeftovers()
+            try await downloads.start()
+            try await database.removeUnusedTitles(olderThan: Date().addingTimeInterval(-60 * 24 * 3600))
+        } catch {
+            AppLog.write("Start: \(error)")
+        }
+        network.start(queue: .global(qos: .utility))
+    }
+}

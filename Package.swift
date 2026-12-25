@@ -9,6 +9,7 @@ let localMPVKitPath = localBinaryDepsRoot.appendingPathComponent("MPVKit").path
 let hasLocalMPVKit = FileManager.default.fileExists(atPath: "\(localMPVKitPath)/Package.swift")
 
 let dependencies: [Package.Dependency] = [
+    .package(path: "Core"),
     hasLocalMPVKit
         ? .package(path: localMPVKitPath)
         : .package(url: "https://github.com/edde746/MPVKit.git", revision: "b9e88e80657ec20ced3993c490d9e08b858d9bff"),
@@ -16,6 +17,7 @@ let dependencies: [Package.Dependency] = [
 
 let streamifyDependencies: [Target.Dependency] = [
     .product(name: "MPVKit", package: "MPVKit"),
+    .product(name: "StreamifyCore", package: "Core"),
 ]
 
 let package = Package(

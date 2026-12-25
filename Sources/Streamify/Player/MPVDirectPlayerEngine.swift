@@ -1873,7 +1873,7 @@ final class MPVDirectPlayerEngine: NSObject, ObservableObject, @preconcurrency A
 
         let serialized = headers
             .sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }
-            .map { key, value in
+            .map { key, value -> String in
                 let escapedValue = value
                     .replacingOccurrences(of: "\\", with: "\\\\")
                     .replacingOccurrences(of: ",", with: "\\,")

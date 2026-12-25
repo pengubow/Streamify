@@ -5,11 +5,14 @@ struct StreamifyApp: App {
     @UIApplicationDelegateAdaptor(StreamifyAppDelegate.self) var appDelegate
     @Environment(\.scenePhase) private var scenePhase
 
+    private static var services: AppServices?
+
     init() {
         StreamifyLogger.clear()
         MatroskaPlaybackSupport.cleanupTransientCacheOnLaunch()
         CompressedJSON.migrateAllGzToZlib()
         LocalServer.shared.start()
+        Self.services = try? AppServices()
     }
     
     var body: some Scene {

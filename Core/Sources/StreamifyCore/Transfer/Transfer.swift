@@ -91,6 +91,7 @@ public final class Transfer: @unchecked Sendable {
     private var wakeups = 0
     private var error: TransferError?
     private var linkRefresh: Task<Void, Error>?
+    private var isLent = false
 
     public static func open(_ source: @escaping LinkSource, to fileURL: URL, checkpoint: Checkpoint? = nil, options: Options) async throws -> Transfer {
         let connection = Connection(timeout: options.timeout)
@@ -277,7 +278,7 @@ public final class Transfer: @unchecked Sendable {
     private func nextStep(_ index: Int, _ connection: Connection) -> Step {
         state.withLock {
             if error != nil || (options.keepsWholeFile && pieces.isComplete) { return .stop }
-            guard index < connectionLimit, let range = nextRange() else { return .wait(wakeups) }
+            guard !isLent, index < connectionLimit, let range = nextRange() else { return .wait(wakeups) }
             runs[index] = Run(next: range.lowerBound, end: range.upperBound, connection: connection, start: range.lowerBound)
             return .fetch(range, remote.url)
         }
@@ -380,6 +381,49 @@ public final class Transfer: @unchecked Sendable {
             return failed ? takeIdle() : []
         }
         idle.forEach { $0.resume() }
+    }
+
+    // Lending parts to iOS, which fetches them while the app is not running
+
+    /// Stops fetching and returns everything that is still missing, cut into at most `count` parts.
+    func lend(parts count: Int) async -> (url: URL, ranges: [Range<Int64>])? {
+        let connections = state.withLock { () -> [Connection]? in
+            guard error == nil, remote.supportsRanges, !pieces.isComplete else { return nil }
+            isLent = true
+            return runs.values.map(\.connection)
+        }
+        guard let connections else { return nil }
+        connections.forEach { $0.cancelCurrent() }
+        // The cancelled connections give their parts back in a moment.
+        for _ in 0..<100 where state.withLock({ !runs.isEmpty }) { try? await Task.sleep(nanoseconds: 10_000_000) }
+        return state.withLock {
+            let length = max(16 << 20, (size - pieces.doneBytes) / Int64(count) + PieceMap.pieceSize)
+            var ranges: [Range<Int64>] = []
+            while let range = pieces.claim(in: 0..<size, maxLength: { _ in length }) { ranges.append(range) }
+            return (remote.url, ranges)
+        }
+    }
+
+    /// Goes on fetching. Parts that are still lent out stay reserved until they are settled.
+    func takeBack() {
+        let idle = state.withLock { () -> [CheckedContinuation<Void, Never>] in
+            isLent = false
+            return takeIdle()
+        }
+        idle.forEach { $0.resume() }
+    }
+
+    func reserve(_ range: Range<Int64>) { state.withLock { pieces.reserve(range) } }
+
+    /// Settles a lent part: either it is on disk now, or it goes back to be fetched here.
+    func settle(_ range: Range<Int64>, isOnDisk: Bool) {
+        let (isComplete, idle) = state.withLock { () -> (Bool, [CheckedContinuation<Void, Never>]) in
+            if isOnDisk { pieces.record(range) } else { pieces.release(range) }
+            state.broadcast()
+            return (pieces.isComplete, takeIdle())
+        }
+        idle.forEach { $0.resume() }
+        if isComplete { completed() }
     }
 
     // Problems

@@ -1,5 +1,5 @@
 import Foundation
-import GRDB
+internal import GRDB
 
 public struct OldImportReport: Equatable, Sendable {
     public var titles = 0

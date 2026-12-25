@@ -1,5 +1,5 @@
 import Foundation
-import GRDB
+internal import GRDB
 
 public struct DownloadItem: Hashable, Sendable, Identifiable {
     public let download: Download

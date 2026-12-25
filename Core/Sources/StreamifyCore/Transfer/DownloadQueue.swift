@@ -23,6 +23,7 @@ public actor DownloadQueue {
     private let content: URL
     private let link: @Sendable (Download) -> LinkSource
     private let makeOptions: @Sendable () -> Transfer.Options
+    private let background: BackgroundWorker?
     private var jobs: [String: Job] = [:]
     private var starting = Set<String>()
     private var isOnline = true
@@ -33,8 +34,9 @@ public actor DownloadQueue {
     /// A second download only helps when the first one can't fill the line.
     public init(
         database: AppDatabase, content: URL, limit: Int = 2, link: @escaping @Sendable (Download) -> LinkSource,
-        options: @escaping @Sendable () -> Transfer.Options = { .init(keepsWholeFile: true) }
+        options: @escaping @Sendable () -> Transfer.Options = { .init(keepsWholeFile: true) }, background: BackgroundWorker? = nil
     ) {
+        self.background = background
         self.database = database
         self.content = content
         self.limit = limit
@@ -64,6 +66,7 @@ public actor DownloadQueue {
 
     public func pause(_ id: String) async throws {
         try await database.updateDownload(id) { $0.state = .paused; $0.error = nil }
+        await background?.cancel(downloadId: id)
         await end(id)
         await fill()
     }
@@ -84,6 +87,7 @@ public actor DownloadQueue {
     public func cancel(_ id: String) async throws {
         let download = try await database.download(id)
         try await database.removeDownload(id)
+        await background?.cancel(downloadId: id)
         await end(id)
         if let download { try? FileManager.default.removeItem(at: partURL(download)) }
         await fill()
@@ -124,6 +128,43 @@ public actor DownloadQueue {
     private func report(_ id: String, _ value: DownloadActivity?) {
         activity[id] = value
         listeners.values.forEach { $0.yield(activity) }
+    }
+
+    /// Gives the rest of every running download to iOS. Has to happen while the app is still in front,
+    /// because iOS puts off work that is started from the background.
+    public func willLeaveForeground() async {
+        guard let background else { return }
+        for (id, job) in jobs {
+            guard let transfer = job.transfer, let download = try? await database.download(id),
+                  let (url, ranges) = await transfer.lend(parts: 64) else { continue }
+            await save(transfer, id)
+            background.start(ranges.map {
+                BackgroundPart(downloadId: id, path: download.path + ".part", fileSize: transfer.size, start: $0.lowerBound, end: $0.upperBound)
+            }, url: url)
+        }
+    }
+
+    public func didReturnToForeground() async {
+        guard let background else { return }
+        await background.cancelUnstarted()
+        jobs.values.forEach { $0.transfer?.takeBack() }
+        await fill()
+    }
+
+    /// Records what iOS finished, also when the app was closed and only woken up for this.
+    public func partEnded(_ part: BackgroundPart, isOnDisk: Bool) async {
+        if let transfer = jobs[part.downloadId]?.transfer {
+            transfer.settle(part.range, isOnDisk: isOnDisk)
+            if isOnDisk { await save(transfer, part.downloadId) }
+        } else if isOnDisk {
+            try? await database.updateDownload(part.downloadId) {
+                guard $0.totalBytes == part.fileSize else { return }
+                var pieces = PieceMap(size: part.fileSize, bitmap: $0.doneChunks)
+                pieces.record(part.range)
+                $0.doneChunks = pieces.bitmap
+                $0.receivedBytes = pieces.doneBytes
+            }
+        }
     }
 
     /// Deletes half-finished files that no download belongs to any more.
@@ -172,6 +213,7 @@ public actor DownloadQueue {
             opened = transfer
             jobs[id]?.transfer = transfer
             try Task.checkCancellation()
+            for part in await background?.running() ?? [] where part.downloadId == id { transfer.reserve(part.range) }
             guard hasSpace(for: transfer) else {
                 transfer.stop()
                 throw TransferError.noSpace

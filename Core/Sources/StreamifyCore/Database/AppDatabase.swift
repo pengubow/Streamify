@@ -1,5 +1,5 @@
 import Foundation
-import GRDB
+internal import GRDB
 
 public final class AppDatabase: Sendable {
     let writer: any DatabaseWriter

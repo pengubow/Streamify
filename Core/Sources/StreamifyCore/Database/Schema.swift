@@ -1,4 +1,4 @@
-import GRDB
+internal import GRDB
 
 enum Schema {
     static var migrator: DatabaseMigrator {

@@ -1,5 +1,5 @@
 import Foundation
-import GRDB
+internal import GRDB
 
 enum Queries {
     static func seasons(_ db: Database, titleId: String) throws -> [Season] {

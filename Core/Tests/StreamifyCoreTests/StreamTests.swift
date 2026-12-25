@@ -78,7 +78,18 @@ func torrentioReply(_ base: String) -> [String: Any] {
         let queue: DownloadQueue
     }
 
-    func makeWorld(_ server: TestServer, limit: Int = 2) async throws -> World {
+    /// Stands in for iOS: it holds on to parts until the test says what happened to them.
+    final class FakeBackground: BackgroundWorker, @unchecked Sendable {
+        var parts: [BackgroundPart] = []
+        var url: URL?
+        var cancelled: [String] = []
+        func start(_ parts: [BackgroundPart], url: URL) { self.parts += parts; self.url = url }
+        func running() async -> [BackgroundPart] { parts }
+        func cancelUnstarted() async {}
+        func cancel(downloadId: String) async { cancelled.append(downloadId) }
+    }
+
+    func makeWorld(_ server: TestServer, limit: Int = 2, background: FakeBackground? = nil) async throws -> World {
         let database = try AppDatabase.inMemory()
         let base = "http://127.0.0.1:\(server.port)"
         let catalog = Catalog(database: database, client: TMDBClient(key: { "k" }, fetch: { _ in
@@ -91,7 +102,8 @@ func torrentioReply(_ base: String) -> [String: Any] {
         let queue = DownloadQueue(
             database: database, content: folder, limit: limit,
             link: { finder.link(for: $0.stream, ref: $0.ref, first: $0.url) },
-            options: { var options = Transfer.Options(keepsWholeFile: true); options.patience = 1; return options }
+            options: { var options = Transfer.Options(keepsWholeFile: true); options.patience = 1; return options },
+            background: background
         )
         try await database.saveSummaries([Title(id: ref.titleId, kind: .movie, tmdbId: 603, name: "The Matrix")])
         return World(database: database, finder: finder, queue: queue)
@@ -206,6 +218,66 @@ func torrentioReply(_ base: String) -> [String: Any] {
         let again = try await world.finder.open(ref, cache: folder)
         #expect(again.stream.quality == "720p")
         again.transfer.stop()
+    }
+
+    func deliver(_ part: BackgroundPart, from server: TestServer) throws {
+        let file = try SparseFile(url: folder.appendingPathComponent(part.path), size: part.fileSize)
+        try file.write(server.body[part.start..<part.end], at: part.start)
+    }
+
+    @Test func iOSFinishesWhatIsLeft() async throws {
+        let server = try TestServer(size: 80 << 20)
+        defer { server.stop() }
+        server.change { $0.bytesPerSecond = 2 << 20 }
+        let background = FakeBackground()
+        let world = try await makeWorld(server, background: background)
+        let stream = try #require(try await world.finder.options(for: ref).first(where: \.isReady))
+        try await world.queue.add(stream, for: ref)
+        #expect(try await waitFor { try await world.queue.transfer(for: ref)?.status.receivedBytes ?? 0 > 6 << 20 })
+
+        await world.queue.willLeaveForeground()
+        let parts = background.parts
+        #expect(parts.count >= 4 && background.url?.path.contains("/file/") == true)
+        #expect(zip(parts, parts.dropFirst()).allSatisfy { $0.end <= $1.start })
+        let sent = server.sentBytes
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(server.sentBytes - sent < 1 << 20)
+
+        // iOS finishes all but the last part, which comes back because its link expired.
+        for part in parts.dropLast() {
+            try deliver(part, from: server)
+            await world.queue.partEnded(part, isOnDisk: true)
+        }
+        server.expireLinks()
+        await world.queue.didReturnToForeground()
+        await world.queue.partEnded(parts.last!, isOnDisk: false)
+        #expect(try await waitFor(20) { try await !world.database.files(for: ref).isEmpty })
+        let file = try #require(try await world.database.files(for: ref).first)
+        #expect(try Data(contentsOf: folder.appendingPathComponent(file.path)) == server.body)
+    }
+
+    @Test func partsCountEvenWhenTheAppWasClosed() async throws {
+        let server = try TestServer(size: 40 << 20)
+        defer { server.stop() }
+        server.change { $0.bytesPerSecond = 1 << 20 }
+        let background = FakeBackground()
+        let first = try await makeWorld(server, background: background)
+        let stream = try #require(try await first.finder.options(for: ref).first(where: \.isReady))
+        let id = try #require(try await first.queue.add(stream, for: ref)?.id)
+        #expect(try await waitFor { try await first.queue.transfer(for: ref)?.status.receivedBytes ?? 0 > 2 << 20 })
+        await first.queue.willLeaveForeground()
+        let saved = try #require(try await first.database.download(id))
+
+        // A new start of the app: nothing is running, and then iOS reports a part.
+        let second = try await makeWorld(server, limit: 0, background: background)
+        try await second.database.enqueue(saved)
+        let part = background.parts[0]
+        try deliver(part, from: server)
+        await second.queue.partEnded(part, isOnDisk: true)
+        let after = try #require(try await second.database.download(id))
+        #expect(after.receivedBytes > saved.receivedBytes)
+        try await second.queue.pause(id)
+        #expect(background.cancelled == [id])
     }
 
     @Test func leftoversAreRemoved() async throws {

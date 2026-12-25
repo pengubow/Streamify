@@ -90,6 +90,11 @@ struct PieceMap {
         for piece in pieces(in: range) where states[piece] == .claimed { states[piece] = .missing }
     }
 
+    /// Reserves everything in `range` that isn't on disk yet, for someone else to fetch.
+    mutating func reserve(_ range: Range<Int64>) {
+        for piece in pieces(in: range.clamped(to: 0..<size)) where states[piece] == .missing { states[piece] = .claimed }
+    }
+
     /// Where to cut a range that is being fetched, so a second connection can take the later half.
     func splitPoint(of range: Range<Int64>) -> Int64? {
         let length = range.upperBound - range.lowerBound

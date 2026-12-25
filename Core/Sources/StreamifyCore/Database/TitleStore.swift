@@ -1,5 +1,5 @@
 import Foundation
-import GRDB
+internal import GRDB
 
 public struct ContinueItem: Hashable, Sendable, Identifiable {
     public let title: Title
