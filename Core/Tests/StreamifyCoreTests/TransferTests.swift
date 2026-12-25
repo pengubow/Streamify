@@ -223,8 +223,9 @@ import Testing
         #expect(Int64(info.st_blocks) * 512 < 72 << 20)
         #expect(reader.seek(to: 30 << 20))
         #expect(read(reader, 100_000) == server.body[(30 << 20)..<(30 << 20) + 100_000])
-        // Far fewer requests than the 240 pieces that make up the file.
-        #expect(server.requests.count < 200)
+        // A fast connection gets big requests, not one for each of the 240 pieces.
+        print("requests for 120 MB: \(server.requests.count)")
+        #expect(server.requests.count < 100)
     }
 
     @Test func cancellingWakesAWaitingRead() async throws {

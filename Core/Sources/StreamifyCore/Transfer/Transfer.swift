@@ -59,6 +59,7 @@ public final class Transfer: @unchecked Sendable {
         let connection: Connection
         /// Kept so a failed or cancelled run can be given back whole.
         let start: Int64
+        let began = Date()
     }
 
     private enum Step {
@@ -86,6 +87,8 @@ public final class Transfer: @unchecked Sendable {
     private var finishing: [CheckedContinuation<Void, Error>] = []
     private var connectionLimit: Int
     private var smoothRuns = 0
+    /// Bytes per second of one connection, averaged over the last few requests.
+    private var speed = 0.0
     private var lastSlowdown = Date.distantPast
     private var troubleSince: Date?
     private var wakeups = 0
@@ -291,10 +294,11 @@ public final class Transfer: @unchecked Sendable {
         }
         if !options.keepsWholeFile { makeRoom() }
         for window in wantedWindows {
-            // Requests get longer with distance. If one near the reader were long,
+            // Requests get longer with distance. If one near the reader took long,
             // playback would wait for a single connection to get through it.
+            let halfSecond = Int64(speed / 2)
             let range = pieces.claim(in: window) { start in
-                min((start - window.lowerBound) / Int64(options.connections), 8 << 20)
+                min(max((start - window.lowerBound) / Int64(options.connections), halfSecond), 8 << 20)
             }
             if let range { return range }
         }
@@ -370,6 +374,8 @@ public final class Transfer: @unchecked Sendable {
             guard let run = runs.removeValue(forKey: index) else { return [] }
             pieces.release(run.start..<run.end)
             if !failed {
+                let measured = Double(run.next - run.start) / max(Date().timeIntervalSince(run.began), 0.001)
+                speed = speed == 0 ? measured : speed * 0.7 + measured * 0.3
                 smoothRuns += 1
                 // After a slow-down, try one more connection every now and then.
                 if smoothRuns >= 24, remote.supportsRanges, connectionLimit < options.connections {
