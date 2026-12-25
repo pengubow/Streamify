@@ -43,6 +43,7 @@ extension AppDatabase {
             if let old = try Title.fetchOne(db, key: title.id) {
                 updated.folder = old.folder
                 updated.logo = title.logo ?? old.logo
+                updated.cover = title.cover ?? old.cover
                 updated.imdbId = title.imdbId ?? old.imdbId
             }
             updated.detailsLoadedAt = now

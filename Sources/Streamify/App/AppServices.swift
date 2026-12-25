@@ -1,10 +1,15 @@
+import Combine
 import Foundation
 import Network
 import StreamifyCore
+import UIKit
 
 /// Everything behind the screens, created once at launch.
 @MainActor
-final class AppServices {
+final class AppServices: ObservableObject {
+    /// Where videos and saved pictures are. Finished downloads are stored relative to this.
+    nonisolated static let contentFolder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Content")
+
     let settings: AppSettings
     let database: AppDatabase
     let catalog: Catalog
@@ -19,12 +24,11 @@ final class AppServices {
 
     init() throws {
         let files = FileManager.default
-        let documents = files.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Streamify")
         CoreLog.write = { AppLog.write($0) }
 
         settings = AppSettings()
-        let content = documents.appendingPathComponent("Content")
+        let content = Self.contentFolder
         self.content = content
         streamCache = files.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Streams")
         try? files.removeItem(at: streamCache)
@@ -57,6 +61,25 @@ final class AppServices {
             let isOnline = path.status == .satisfied
             Task { await downloads.connectionChanged(isOnline: isOnline) }
         }
+    }
+
+    var streamOptions: Transfer.Options {
+        var options = Transfer.Options()
+        options.connections = settings.connections
+        return options
+    }
+
+    /// Downloads go on by themselves while the app is away. They have to be handed over before it leaves.
+    func willLeaveForeground() {
+        let work = UIApplication.shared.beginBackgroundTask()
+        Task {
+            await downloads.willLeaveForeground()
+            UIApplication.shared.endBackgroundTask(work)
+        }
+    }
+
+    func didReturnToForeground() {
+        Task { await downloads.didReturnToForeground() }
     }
 
     /// Imports a 1.x library when there is one, then picks up unfinished downloads.

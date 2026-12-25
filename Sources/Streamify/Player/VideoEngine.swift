@@ -1,0 +1,397 @@
+import AVFoundation
+import AVKit
+import Combine
+import UIKit
+
+/// Plays one video with mpv, including HDR, picture in picture and going to the background.
+@MainActor
+final class VideoEngine: NSObject {
+    struct State: Equatable {
+        /// What the person wants, not whether the picture is moving right now.
+        var isPlaying = false
+        var isLoading = true
+        var hasEnded = false
+        var position = 0.0
+        var duration = 0.0
+        var bufferedTo = 0.0
+    }
+
+    var onState: ((State) -> Void)?
+    var onReady: (() -> Void)?
+    var onTracks: (([MediaTrack]) -> Void)?
+    var onSubtitle: ((String) -> Void)?
+    var onHDR: ((Bool) -> Void)?
+    var onPiP: ((Bool) -> Void)?
+    var onError: ((String) -> Void)?
+
+    let surface = VideoSurface()
+    private(set) var state = State() { didSet { if state != oldValue { onState?(state) } } }
+
+    private var mpv: MPVHandle?
+    private var pending: (address: String, start: Double)?
+    private var acceptsAnyShape = false
+    private var isIdle = true
+    private var isSeeking = false
+    private var isWaitingForData = false
+    private var hasStarted = false
+    private var gamma = "", primaries = "", peak = 0.0, dolbyProfile = 0.0
+    private var isHDR: Bool?
+    private var pip: AVPictureInPictureController?
+    private var isPiPBusy = false
+    private var observers: [NSObjectProtocol] = []
+
+    /// Where things stand while the app is in the background without PiP.
+    private enum Absence {
+        case none
+        case away(wasPlaying: Bool)
+        case returning(wasPlaying: Bool)
+    }
+    private var absence = Absence.none
+    private var returnCheck: Task<Void, Never>?
+
+    var isPiPActive: Bool { pip?.isPictureInPictureActive ?? false }
+    var canUsePiP: Bool { pip != nil }
+
+    override init() {
+        super.init()
+        surface.onLayout = { [weak self] in self?.loadIfPossible() }
+        setUpPiP()
+        let center = NotificationCenter.default
+        for (name, action) in [
+            (UIApplication.didEnterBackgroundNotification, { (engine: VideoEngine) in engine.leave() }),
+            (UIApplication.willEnterForegroundNotification, { $0.comeBack() }),
+            (UIApplication.didBecomeActiveNotification, { $0.comeBack() })
+        ] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { if let self { action(self) } }
+            })
+        }
+    }
+
+    // Loading
+
+    func load(_ address: String, start: Double) {
+        pending = (address, start)
+        hasStarted = false
+        (gamma, primaries, peak, dolbyProfile, isHDR) = ("", "", 0, 0, nil)
+        state = State(isPlaying: true, position: start)
+        loadIfPossible()
+        // Normally the screen turns to landscape within a moment. Don't wait forever if it can't.
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            self?.acceptsAnyShape = true
+            self?.loadIfPossible()
+        }
+    }
+
+    /// Lets go of the current video, so its stream can be closed.
+    func unload() {
+        pending = nil
+        hasStarted = false
+        mpv?.command("stop")
+    }
+
+    private func loadIfPossible() {
+        guard let pending, surface.isReady || (acceptsAnyShape && surface.window != nil),
+              isPiPActive || UIApplication.shared.applicationState != .background else { return }
+        if mpv == nil { mpv = makeMPV() }
+        self.pending = nil
+        guard let mpv else {
+            onError?("mpv did not start")
+            return
+        }
+        mpv.set("pause", state.isPlaying ? "no" : "yes")
+        mpv.command("loadfile", pending.address, "replace", "-1", "start=\(String(format: "%.3f", max(0, pending.start)))")
+    }
+
+    private func makeMPV() -> MPVHandle? {
+        let options = [
+            ("vo", "avfoundation"), ("avfoundation-composite-osd", "no"), ("ao", "avfoundation"),
+            ("hwdec", "videotoolbox"), ("hwdec-codecs", "all"), ("hwdec-software-fallback", "yes"),
+            ("target-colorspace-hint", "auto"), ("target-colorspace-hint-mode", "source"),
+            ("video-rotate", "no"), ("video-sync", "audio"), ("interpolation", "no"), ("audio-display", "no"),
+            ("audio-channels", "auto"), ("audio-normalize-downmix", "no"),
+            // Subtitles are drawn by the app, on top of the video.
+            ("sid", "no"), ("sub-auto", "no"), ("sub-visibility", "no"), ("subs-fallback", "no"),
+            // The transfer engine keeps the big cache on disk, so mpv only needs a comfortable amount in memory.
+            ("cache", "yes"), ("demuxer-readahead-secs", "60"), ("demuxer-max-bytes", "100663296"), ("demuxer-max-back-bytes", "33554432"),
+            // Stops to fill up instead of stuttering when the data runs dry.
+            ("cache-pause", "yes"), ("cache-pause-wait", "2"),
+            ("keep-open", "yes"), ("pause", "yes"), ("config", "no"), ("input-default-bindings", "no")
+        ]
+        let handle = MPVHandle(window: surface.videoLayer, options: options) { [weak self] events in
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.handle(events) } }
+        }
+        handle?.observe(
+            flags: ["pause", "paused-for-cache", "core-idle", "eof-reached", "seeking"],
+            numbers: ["duration", "time-pos", "demuxer-cache-time", "track-list/count", "video-params/aspect", "video-params/sig-peak", "current-tracks/video/dolby-vision-profile"],
+            texts: ["sub-text", "video-params/gamma", "video-params/primaries", "aid", "sid"]
+        )
+        return handle
+    }
+
+    func close(then completion: @escaping @Sendable () -> Void) {
+        returnCheck?.cancel()
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        pending = nil
+        onState = nil; onReady = nil; onTracks = nil; onSubtitle = nil; onHDR = nil; onPiP = nil; onError = nil
+        surface.onLayout = nil
+        if isPiPActive { pip?.stopPictureInPicture() }
+        pip?.delegate = nil
+        pip = nil
+        surface.setHDR(false)
+        guard let mpv else { return completion() }
+        self.mpv = nil
+        // mpv draws into this layer until it has fully stopped.
+        nonisolated(unsafe) let layer = surface.videoLayer
+        mpv.close {
+            withExtendedLifetime(layer) {}
+            completion()
+        }
+    }
+
+    // Controls
+
+    func play() {
+        if case .away = absence { absence = .away(wasPlaying: true) }
+        if case .returning = absence { absence = .returning(wasPlaying: true) } else { mpv?.set("pause", "no") }
+        if state.hasEnded { seek(to: 0) }
+        state.isPlaying = true
+        pip?.invalidatePlaybackState()
+    }
+
+    func pause() {
+        if case .away = absence { absence = .away(wasPlaying: false) }
+        if case .returning = absence { absence = .returning(wasPlaying: false) }
+        mpv?.set("pause", "yes")
+        state.isPlaying = false
+        pip?.invalidatePlaybackState()
+    }
+
+    func seek(to seconds: Double) {
+        let end = state.duration > 1 ? state.duration - 0.5 : .infinity
+        let target = min(max(0, seconds), end)
+        isSeeking = true
+        state.hasEnded = false
+        state.position = target
+        mpv?.command("seek", String(format: "%.3f", target), "absolute+exact")
+        updateLoading()
+        pip?.invalidatePlaybackState()
+    }
+
+    func select(audio id: Int) { mpv?.set("aid", String(id)) }
+    func select(subtitle id: Int?) {
+        mpv?.set("sid", id.map(String.init) ?? "no")
+        if id == nil { onSubtitle?("") }
+    }
+
+    func add(_ kind: MediaTrack.Kind, _ address: String, title: String, language: String) {
+        // Loaded into the same mpv, so it runs on the same clock as the picture.
+        mpv?.command(kind == .audio ? "audio-add" : "sub-add", address, "auto", title, language)
+    }
+
+    // Events
+
+    private func handle(_ events: [MPVEvent]) {
+        guard mpv != nil else { return }
+        var next = state
+        var hasNewTracks = false, hasNewColors = false
+        for event in events {
+            switch event {
+            case .flag("pause", let isPaused):
+                if case .none = absence, pending == nil { next.isPlaying = !isPaused }
+            case .flag("paused-for-cache", let value): isWaitingForData = value
+            case .flag("core-idle", let value): isIdle = value
+            case .flag("seeking", let value): isSeeking = value
+            case .flag("eof-reached", let value): next.hasEnded = value && hasStarted
+            case .number("duration", let value): next.duration = max(0, value)
+            case .number("time-pos", let value): if !isSeeking { next.position = max(0, value) }
+            case .number("demuxer-cache-time", let value): next.bufferedTo = max(0, value)
+            case .number("track-list/count", _), .text("aid", _), .text("sid", _): hasNewTracks = true
+            case .number("video-params/aspect", let value): surface.aspect = value
+            case .number("video-params/sig-peak", let value): peak = value; hasNewColors = true
+            case .number("current-tracks/video/dolby-vision-profile", let value): dolbyProfile = value; hasNewColors = true
+            case .text("video-params/gamma", let value): gamma = value; hasNewColors = true
+            case .text("video-params/primaries", let value): primaries = value; hasNewColors = true
+            case .text("sub-text", let value): onSubtitle?(value)
+            case .loaded: hasNewTracks = true
+            case .restarted:
+                isSeeking = false
+                state = next
+                started()
+                next = state
+            case .failed(let reason):
+                AppLog.write("Player: \(reason)")
+                onError?(reason)
+            default: break
+            }
+        }
+        state = next
+        updateLoading()
+        if hasNewColors { updateHDR() }
+        if hasNewTracks { Task { [weak self] in if let tracks = await self?.mpv?.tracks() { self?.onTracks?(tracks) } } }
+    }
+
+    private func updateLoading() {
+        state.isLoading = !hasStarted || isSeeking || isWaitingForData || (isIdle && state.isPlaying && !state.hasEnded)
+    }
+
+    private func updateHDR() {
+        let isWide = primaries.contains("2020") || gamma == "pq" || gamma == "hlg"
+        let value = dolbyProfile > 0 || peak > 1 || isWide
+        guard value != isHDR else { return }
+        isHDR = value
+        surface.setHDR(value)
+        onHDR?(value)
+    }
+
+    private func started() {
+        if !hasStarted {
+            hasStarted = true
+            onReady?()
+        }
+        if case .returning = absence { finishReturn() }
+        pip?.invalidatePlaybackState()
+    }
+
+    // Background
+
+    /// iOS takes the video decoder away in the background, so video is switched off and only sound could go on.
+    private func leave() {
+        guard mpv != nil, !isPiPActive, !isPiPBusy else { return }
+        if case .away = absence { return }
+        returnCheck?.cancel()
+        let wasPlaying: Bool
+        if case .returning(let value) = absence { wasPlaying = value } else { wasPlaying = state.isPlaying }
+        absence = .away(wasPlaying: wasPlaying)
+        mpv?.set("pause", "yes")
+        mpv?.set("vid", "no")
+    }
+
+    /// Comes back to the exact same spot: picture first, then sound and picture together.
+    private func comeBack() {
+        loadIfPossible()
+        guard let mpv, case .away(let wasPlaying) = absence else { return }
+        absence = .returning(wasPlaying: wasPlaying)
+        mpv.set("pause", "yes")
+        if surface.needsFlush { surface.videoLayer.flush() }
+        isSeeking = true
+        mpv.set("vid", "auto")
+        // An exact seek decodes from the previous keyframe, so the first frame shown is the right one.
+        mpv.command("seek", String(format: "%.3f", state.position), "absolute+exact")
+        updateLoading()
+        returnCheck = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            guard !Task.isCancelled else { return }
+            AppLog.write("Player: no picture after coming back, going on anyway")
+            self?.resumeAfterReturn()
+        }
+    }
+
+    private func finishReturn() {
+        returnCheck?.cancel()
+        returnCheck = Task { [weak self] in
+            for _ in 0..<40 {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+                guard !Task.isCancelled, let self else { return }
+                if self.surface.needsFlush { self.surface.videoLayer.flush() }
+                if !self.isSeeking, self.surface.showsPicture { break }
+            }
+            guard !Task.isCancelled else { return }
+            self?.resumeAfterReturn()
+        }
+    }
+
+    private func resumeAfterReturn() {
+        guard case .returning(let wasPlaying) = absence else { return }
+        absence = .none
+        isSeeking = false
+        if wasPlaying { play() }
+        updateLoading()
+    }
+
+    // Picture in picture
+
+    private func setUpPiP() {
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        let controller = AVPictureInPictureController(contentSource: .init(sampleBufferDisplayLayer: surface.videoLayer, playbackDelegate: self))
+        controller.delegate = self
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        pip = controller
+    }
+
+    func togglePiP() {
+        guard let pip else { return }
+        if pip.isPictureInPictureActive {
+            pip.stopPictureInPicture()
+        } else if pip.isPictureInPicturePossible {
+            pip.startPictureInPicture()
+        } else {
+            AppLog.write("Player: PiP is not possible right now")
+        }
+    }
+}
+
+extension VideoEngine: @preconcurrency AVPictureInPictureControllerDelegate {
+    func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        isPiPBusy = true
+        onPiP?(true)
+        // iOS may have announced the background first.
+        comeBack()
+    }
+
+    func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        isPiPBusy = false
+    }
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        AppLog.write("Player: PiP failed: \(error.localizedDescription)")
+        pipEnded()
+    }
+
+    func pictureInPictureControllerWillStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        isPiPBusy = true
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        pipEnded()
+    }
+
+    private func pipEnded() {
+        isPiPBusy = false
+        onPiP?(false)
+        if UIApplication.shared.applicationState == .background {
+            leave()
+        } else if surface.needsFlush {
+            surface.videoLayer.flush()
+            seek(to: state.position)
+        }
+    }
+
+    func pictureInPictureController(
+        _ controller: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler done: @escaping (Bool) -> Void
+    ) {
+        // The player screen stays open during PiP, so there is nothing to rebuild.
+        done(true)
+    }
+}
+
+extension VideoEngine: @preconcurrency AVPictureInPictureSampleBufferPlaybackDelegate {
+    func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
+        if playing { play() } else { pause() }
+    }
+
+    func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
+        CMTimeRange(start: .zero, duration: CMTime(seconds: max(state.duration, 1), preferredTimescale: 1000))
+    }
+
+    func pictureInPictureControllerIsPlaybackPaused(_ controller: AVPictureInPictureController) -> Bool { !state.isPlaying }
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController, didTransitionToRenderSize size: CMVideoDimensions) {}
+
+    func pictureInPictureController(_ controller: AVPictureInPictureController, skipByInterval interval: CMTime, completion done: @escaping () -> Void) {
+        seek(to: state.position + interval.seconds)
+        done()
+    }
+}

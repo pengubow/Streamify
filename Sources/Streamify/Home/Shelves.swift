@@ -1,0 +1,190 @@
+import StreamifyCore
+import SwiftUI
+
+struct Shelf<Content: View>: View {
+    let name: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(name).font(.system(size: 20, weight: .bold)).padding(.horizontal, Metrics.edge).accessibilityAddTraits(.isHeader)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: Metrics.gap) { content }.padding(.horizontal, Metrics.edge)
+            }
+        }
+    }
+}
+
+struct PosterShelf: View {
+    let name: String
+    let titles: [Title]
+    let isInList: (Title) -> Bool
+
+    var body: some View {
+        if !titles.isEmpty {
+            Shelf(name: name) {
+                ForEach(titles) { PosterButton(title: $0, source: "\(name)/\($0.id)", isInList: isInList($0)) }
+            }
+            .frame(height: Metrics.posterWidth * 1.5 + 36)
+        }
+    }
+}
+
+struct PosterGrid: View {
+    let titles: [Title]
+    let source: String
+    var onPick: ((Title) -> Void)?
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: Metrics.gap)], spacing: Metrics.gap) {
+            ForEach(titles) { PosterButton(title: $0, source: "\(source)/\($0.id)", width: nil, isInList: nil, onPick: onPick) }
+        }
+    }
+}
+
+struct PosterButton: View {
+    let title: Title
+    let source: String
+    var width: CGFloat? = Metrics.posterWidth
+    /// Nil leaves My List out of the menu, for places that don't know.
+    let isInList: Bool?
+    var onPick: ((Title) -> Void)?
+    @EnvironmentObject private var router: Router
+
+    var body: some View {
+        Button {
+            if let onPick { onPick(title) } else { router.open(title, from: source) }
+        } label: {
+            Poster(title: title, width: width)
+        }
+        .buttonStyle(PressStyle())
+        .zoomSource(source)
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.posterRadius, style: .continuous))
+        .contextMenu { TitleMenu(title: title, source: source, isInList: isInList) }
+    }
+}
+
+/// What a long press on any poster offers.
+struct TitleMenu: View {
+    let title: Title
+    let source: String
+    let isInList: Bool?
+    var ref: MediaRef?
+    @EnvironmentObject private var router: Router
+    @EnvironmentObject private var downloads: DownloadsModel
+
+    var body: some View {
+        Button { router.play(title, ref) } label: { Label("Play", systemImage: "play.fill") }
+        Button { router.open(title, from: source, at: ref) } label: { Label("Info", systemImage: "info.circle") }
+        if let isInList {
+            Button { router.toggleList(title, isInList: isInList) } label: {
+                Label(isInList ? "Remove from My List" : "Add to My List", systemImage: isInList ? "checkmark" : "plus")
+            }
+        }
+        if let ref = ref ?? (title.kind == .movie ? MediaRef(titleId: title.id) : nil), downloads.status(of: ref) == .none {
+            Button { downloads.start(ref) } label: { Label("Download", systemImage: "arrow.down.to.line") }
+        }
+    }
+}
+
+/// A poster with a play button, how far it was watched, and which episode is next.
+struct WatchingCard: View {
+    let item: ContinueItem
+    let isInList: Bool
+    @EnvironmentObject private var router: Router
+    @EnvironmentObject private var services: AppServices
+
+    private var source: String { "watching/\(item.id)" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Button { router.play(item.title, item.progress.ref) } label: {
+                Poster(title: item.title)
+                    .overlay(LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom).clipShape(RoundedRectangle(cornerRadius: Metrics.posterRadius, style: .continuous)))
+                    .overlay {
+                        // Not glass: one blur for every card in a row would cost frames while scrolling.
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 18))
+                            .frame(width: 46, height: 46)
+                            .background(.black.opacity(0.55), in: Circle())
+                            .overlay(Circle().strokeBorder(.white.opacity(0.3), lineWidth: 1))
+                    }
+                    .overlay(alignment: .bottom) {
+                        if item.progress.fraction > 0 { ProgressLine(value: item.progress.fraction).padding(10) }
+                    }
+            }
+            .buttonStyle(PressStyle())
+            .zoomSource(source)
+            .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: Metrics.posterRadius, style: .continuous))
+            .contextMenu {
+                TitleMenu(title: item.title, source: source, isInList: isInList, ref: item.progress.ref)
+                Button(role: .destructive) {
+                    Task { try? await services.database.hideFromContinueWatching(item.title.id) }
+                } label: { Label("Remove from Continue Watching", systemImage: "xmark") }
+            }
+            .accessibilityLabel("Play \(item.title.name), \(label)")
+
+            HStack(spacing: 0) {
+                Text(label).font(.system(size: 14, weight: .medium)).foregroundStyle(.white.opacity(0.8)).lineLimit(1).minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+                Button { router.open(item.title, from: source, at: item.progress.ref) } label: {
+                    Image(systemName: "info.circle").font(.system(size: 18)).frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle())
+                .padding(.trailing, -10)
+                .accessibilityLabel("About \(item.title.name)")
+            }
+            .padding(.leading, 4)
+            .frame(width: Metrics.posterWidth)
+        }
+    }
+
+    private var label: String {
+        if let episode = item.progress.ref.episodeLabel { return episode }
+        let left = item.progress.duration - item.progress.position
+        return left > 60 ? Format.minutes(Int(left / 60)) : "Resume"
+    }
+}
+
+struct FeaturedCard: View {
+    let title: Title
+    let isInList: Bool
+    @EnvironmentObject private var router: Router
+
+    private var source: String { "featured/\(title.id)" }
+
+    var body: some View {
+        Button { router.open(title, from: source) } label: {
+            Color.row
+                .aspectRatio(3 / 4, contentMode: .fit)
+                .overlay { Picture(artwork: title.cover ?? title.backdrop ?? title.poster, size: .largePoster, length: 560) }
+                .overlay(LinearGradient(stops: [.init(color: .clear, location: 0.42), .init(color: .black.opacity(0.5), location: 0.68), .init(color: .black.opacity(0.9), location: 1)], startPoint: .top, endPoint: .bottom))
+                .clipShape(shape)
+                .overlay(shape.strokeBorder(.white.opacity(0.14), lineWidth: 1))
+                .contentShape(shape)
+        }
+        .buttonStyle(PressStyle(scale: 0.98))
+        .zoomSource(source, radius: 26)
+        .accessibilityLabel(title.name)
+        .contentShape(.contextMenuPreview, shape)
+        .contextMenu { TitleMenu(title: title, source: source, isInList: isInList) }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: 12) {
+                VStack(spacing: 10) {
+                    TitleLogo(title: title)
+                    Text(title.summary()).font(.system(size: 15, weight: .medium)).foregroundStyle(.white.opacity(0.82))
+                }
+                .allowsHitTesting(false)
+                HStack(spacing: 10) {
+                    PillButton(title: "Play", icon: "play.fill", isSolid: true, isBusy: router.starting == title.id) { router.play(title) }
+                    PillButton(title: "My List", icon: isInList ? "checkmark" : "plus") { router.toggleList(title, isInList: isInList) }
+                }
+            }
+            .padding(18)
+        }
+        .shadow(color: .black.opacity(0.35), radius: 22, y: 12)
+        .padding(.horizontal, Metrics.edge)
+    }
+
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 26, style: .continuous) }
+}

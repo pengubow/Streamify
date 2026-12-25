@@ -14,6 +14,7 @@ public struct Title: Record, Identifiable, Hashable {
     public var runtime: Int?
     public var genres: [String]
     public var poster: String?
+    public var cover: String?
     public var backdrop: String?
     public var logo: String?
     public var isEnded: Bool
@@ -24,7 +25,7 @@ public struct Title: Record, Identifiable, Hashable {
     public init(
         id: String, kind: TitleKind, tmdbId: Int? = nil, imdbId: String? = nil, name: String,
         overview: String = "", releaseDate: String? = nil, runtime: Int? = nil, genres: [String] = [],
-        poster: String? = nil, backdrop: String? = nil, logo: String? = nil, isEnded: Bool = true,
+        poster: String? = nil, cover: String? = nil, backdrop: String? = nil, logo: String? = nil, isEnded: Bool = true,
         folder: String? = nil, touchedAt: Date = Date(), detailsLoadedAt: Date? = nil
     ) {
         self.id = id
@@ -37,6 +38,7 @@ public struct Title: Record, Identifiable, Hashable {
         self.runtime = runtime
         self.genres = genres
         self.poster = poster
+        self.cover = cover
         self.backdrop = backdrop
         self.logo = logo
         self.isEnded = isEnded

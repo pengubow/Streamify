@@ -13,6 +13,7 @@ final class AppSettings: ObservableObject {
         static let subtitles = "subtitleLanguages"
         static let quality = "quality"
         static let connections = "connections"
+        static let showsSubtitles = "showsSubtitles"
         static let isSetUp = "isSetUp"
         static let hasMoved = "movedSettingsFrom1x"
     }
@@ -29,7 +30,7 @@ final class AppSettings: ObservableObject {
             shareKeys()
         }
     }
-    @Published var genres: [StreamifyCore.Genre] {
+    @Published var genres: [Genre] {
         didSet { defaults.set(genres.map(\.rawValue), forKey: Name.genres) }
     }
     /// Language codes, most wanted first.
@@ -38,6 +39,10 @@ final class AppSettings: ObservableObject {
     }
     @Published var subtitleLanguages: [String] {
         didSet { defaults.set(subtitleLanguages, forKey: Name.subtitles) }
+    }
+    /// Remembers whether subtitles were on last time.
+    @Published var showsSubtitles: Bool {
+        didSet { defaults.set(showsSubtitles, forKey: Name.showsSubtitles) }
     }
     /// Like `1080p`. Nil takes the best one.
     @Published var quality: String? {
@@ -54,9 +59,10 @@ final class AppSettings: ObservableObject {
         if !defaults.bool(forKey: Name.hasMoved) { Self.moveFrom1x(defaults) }
         tmdbKey = Keychain.read(Name.tmdb) ?? ""
         debrid = Keychain.read(Name.debrid).flatMap { try? JSONDecoder().decode(DebridAccount.self, from: Data($0.utf8)) }
-        genres = (defaults.stringArray(forKey: Name.genres) ?? []).compactMap(StreamifyCore.Genre.init)
+        genres = (defaults.stringArray(forKey: Name.genres) ?? []).compactMap(Genre.init)
         audioLanguages = defaults.stringArray(forKey: Name.audio) ?? []
         subtitleLanguages = defaults.stringArray(forKey: Name.subtitles) ?? []
+        showsSubtitles = defaults.bool(forKey: Name.showsSubtitles)
         quality = defaults.string(forKey: Name.quality)
         connections = defaults.object(forKey: Name.connections) as? Int ?? 8
         isSetUp = defaults.bool(forKey: Name.isSetUp)
@@ -76,7 +82,7 @@ final class AppSettings: ObservableObject {
         Self.shared.value = Shared(tmdbKey: tmdbKey, debrid: debrid, connections: connections)
     }
 
-    /// Copies the settings of 1.x. The old ones are left alone while the 1.x screens still use them.
+    /// Copies the settings of 1.x. The old ones are left alone, so going back to 1.x still works.
     private static func moveFrom1x(_ defaults: UserDefaults) {
         func old(_ name: String) -> String {
             (defaults.string(forKey: name) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -116,7 +122,11 @@ final class AppSettings: ObservableObject {
         func languages(_ name: String) -> [String] { list(name).compactMap { codes[$0.lowercased()] } }
         defaults.set(languages("preferredAudioLanguages"), forKey: Name.audio)
         defaults.set(languages("preferredSubtitleLanguages"), forKey: Name.subtitles)
+        // 1.x remembered the last subtitle language, and an empty one meant off.
+        defaults.set(!old("selectedSubtitleLanguage").isEmpty, forKey: Name.showsSubtitles)
         defaults.set(!tmdb.isEmpty && !key.isEmpty, forKey: Name.isSetUp)
+        // The 1.x log can contain full links with a key in them.
+        AppLog.clear()
         defaults.set(true, forKey: Name.hasMoved)
     }
 }

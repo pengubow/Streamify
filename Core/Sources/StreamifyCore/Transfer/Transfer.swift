@@ -394,7 +394,8 @@ public final class Transfer: @unchecked Sendable {
     /// Stops fetching and returns everything that is still missing, cut into at most `count` parts.
     func lend(parts count: Int) async -> (url: URL, ranges: [Range<Int64>])? {
         let connections = state.withLock { () -> [Connection]? in
-            guard error == nil, remote.supportsRanges, !pieces.isComplete else { return nil }
+            // Someone watching the file needs it to keep coming.
+            guard error == nil, readers.isEmpty, remote.supportsRanges, !pieces.isComplete else { return nil }
             isLent = true
             return runs.values.map(\.connection)
         }

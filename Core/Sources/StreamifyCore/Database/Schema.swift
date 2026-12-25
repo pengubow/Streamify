@@ -15,6 +15,8 @@ enum Schema {
                 t.column("runtime", .integer)
                 t.column("genres", .text).notNull().defaults(to: "[]")
                 t.column("poster", .text)
+                // A poster without lettering, for places that show the logo on top.
+                t.column("cover", .text)
                 t.column("backdrop", .text)
                 t.column("logo", .text)
                 t.column("isEnded", .boolean).notNull().defaults(to: true)

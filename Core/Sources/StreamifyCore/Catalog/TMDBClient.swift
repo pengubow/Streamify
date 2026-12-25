@@ -171,6 +171,9 @@ extension TMDBClient {
         // SVG logos can't be drawn by UIImage.
         title.logo = logos.compactMap { $0.string("file_path") }.first { !$0.hasSuffix(".svg") }
 
+        let posters = JSONObject(json["images"])?.objects("posters") ?? []
+        title.cover = posters.first { $0.string("iso_639_1") == nil }?.string("file_path")
+
         var seasons: [Season] = []
         var episodes: [Int: [Episode]] = [:]
         for season in item.objects("seasons") {

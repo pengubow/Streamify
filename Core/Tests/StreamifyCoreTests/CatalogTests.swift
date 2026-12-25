@@ -46,7 +46,7 @@ final class FakeTMDB: @unchecked Sendable {
             #expect(extra.count <= 20)
             for part in extra {
                 if part == "external_ids" { json[part] = ["imdb_id": "tt0000007"] }
-                if part == "images" { json[part] = ["logos": [["file_path": "/logo.svg"], ["file_path": "/logo.png"]]] }
+                if part == "images" { json[part] = ["logos": [["file_path": "/logo.svg"], ["file_path": "/logo.png"]], "posters": [["file_path": "/text.jpg", "iso_639_1": "en"], ["file_path": "/plain.jpg", "iso_639_1": NSNull()]]] }
                 if part == "recommendations" { json[part] = ["results": [["id": 8, "name": "Similar", "genre_ids": [35]]]] }
                 if part.hasPrefix("season/"), !ignoresSeasonParts { json[part] = season(Int(part.dropFirst(7))!) }
             }
@@ -87,6 +87,7 @@ final class FakeTMDB: @unchecked Sendable {
         let saved = try #require(try await db.title(show.id))
         #expect(saved.logo == "/logo.png")
         #expect(saved.imdbId == "tt0000007")
+        #expect(saved.cover == "/plain.jpg")
         #expect(!saved.isEnded)
         #expect(try await db.feed(Catalog.similarFeed(for: show.id)).titles.map(\.name) == ["Similar"])
     }

@@ -9,6 +9,17 @@ enum AppLog {
 
     static let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("streamify.log")
 
+    /// Keeps what led up to the last crash, but never lets the file grow for ever.
+    static func begin() {
+        queue.async {
+            guard let data = try? Data(contentsOf: url), data.count > 300_000 else { return }
+            try? Data(data.suffix(150_000)).write(to: url)
+        }
+        write("Started")
+    }
+
+    static func clear() { queue.async { try? Data().write(to: url) } }
+
     static func write(_ message: String) {
         let time = Date()
         queue.async {
