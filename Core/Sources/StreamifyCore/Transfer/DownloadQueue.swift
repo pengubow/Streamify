@@ -12,12 +12,36 @@ public struct DownloadActivity: Equatable, Sendable {
     }
 }
 
+/// Everything that is being downloaded, taken together.
+public struct QueueProgress: Equatable, Sendable {
+    public let finished: Int
+    public let failed: Int
+    /// Running and waiting downloads, in their order.
+    public let waiting: [DownloadItem]
+    public let fraction: Double
+    public let bytesPerSecond: Double
+    /// Only known when a single download is left.
+    public let secondsLeft: Double?
+
+    public var count: Int { finished + failed + waiting.count }
+}
+
 /// Runs downloads one after another and keeps their records in the database.
 public actor DownloadQueue {
     private struct Job {
         var task: Task<Void, Never>
         var transfer: Transfer?
     }
+
+    /// The file behind the link of a waiting download, or nil when it could not be found.
+    private struct Prepared {
+        let remote: RemoteFile?
+        let date = Date()
+        var isFresh: Bool { Date().timeIntervalSince(date) < (remote == nil ? 60 : 3600) }
+    }
+
+    /// How many waiting downloads iOS can get on top of the running ones.
+    private static let lookahead = 10
 
     private let database: AppDatabase
     private let content: URL
@@ -29,6 +53,14 @@ public actor DownloadQueue {
     /// Only kept in memory, because they contain the debrid key. After a restart Torrentio is asked for a new one.
     private var links: [String: String] = [:]
     private var isOnline = true
+    /// iOS is downloading while the app is asleep, so nothing new is started here.
+    private var isAway = false
+    private var prepared: [String: Prepared] = [:]
+    private var preparing: Task<Void, Never>?
+    /// Downloads whose complete file is just being moved into place.
+    private var storing = Set<String>()
+    private var finishedInBatch = Set<String>()
+    private var failedInBatch = Set<String>()
     private var activity: [String: DownloadActivity] = [:]
     private var listeners: [UUID: AsyncStream<[String: DownloadActivity]>.Continuation] = [:]
     public private(set) var limit: Int
@@ -46,8 +78,9 @@ public actor DownloadQueue {
         makeOptions = options
     }
 
-    /// Call once at launch.
-    public func start() async throws {
+    /// Call once at launch. iOS can also start the app in the background, only to report finished parts.
+    public func start(isInFront: Bool = true) async throws {
+        isAway = !isInFront
         try await database.requeueInterruptedDownloads()
         await fill()
     }
@@ -84,6 +117,7 @@ public actor DownloadQueue {
             $0.state = .queued
             $0.error = nil
         }
+        failedInBatch.remove(id)
         await fill()
     }
 
@@ -134,23 +168,110 @@ public actor DownloadQueue {
         listeners.values.forEach { $0.yield(activity) }
     }
 
-    /// Gives the rest of every running download to iOS. Has to happen while the app is still in front,
-    /// because iOS puts off work that is started from the background.
+    /// Starts counting anew, for one stretch of work that is shown to the person as a whole.
+    public func beginBatch() {
+        finishedInBatch = []
+        failedInBatch = []
+    }
+
+    public func progress() async throws -> QueueProgress {
+        let waiting = try await database.downloads()
+            .filter { $0.download.state == .running || $0.download.state == .queued }
+            .sorted { ($0.download.state == .running ? 0 : 1, $0.download.queuedAt) < ($1.download.state == .running ? 0 : 1, $1.download.queuedAt) }
+        // One that was just finished can still be in the list for a moment.
+        let finished = finishedInBatch.subtracting(waiting.map(\.id)).count, failed = failedInBatch.subtracting(waiting.map(\.id)).count
+        let parts = waiting.map { item in
+            activity[item.id].map { Double($0.receivedBytes) / Double(max($0.totalBytes, 1)) } ?? item.download.fraction
+        }
+        let count = finished + failed + waiting.count
+        return QueueProgress(
+            finished: finished, failed: failed, waiting: waiting,
+            fraction: count == 0 ? 1 : (Double(finished + failed) + parts.reduce(0, +)) / Double(count),
+            bytesPerSecond: waiting.reduce(0) { $0 + (activity[$1.id]?.bytesPerSecond ?? 0) },
+            secondsLeft: waiting.count == 1 ? activity[waiting[0].id]?.secondsLeft : nil
+        )
+    }
+
+    // Working together with iOS
+
+    /// Gives the rest of the running downloads and the next few waiting ones to iOS. Should happen while the app
+    /// is still in front, because iOS puts off work that is started from the background.
     public func willLeaveForeground() async {
-        guard let background else { return }
-        for (id, job) in jobs {
-            guard let transfer = job.transfer, let download = try? await database.download(id),
-                  let (url, ranges) = await transfer.lend(parts: 64) else { continue }
-            await save(transfer, id)
-            background.start(ranges.map {
-                BackgroundPart(downloadId: id, path: download.path + ".part", fileSize: transfer.size, start: $0.lowerBound, end: $0.upperBound)
-            }, url: url)
+        guard background != nil else { return }
+        isAway = true
+        for id in Array(jobs.keys) { await handOver(id) }
+        await handOverWaiting()
+    }
+
+    private func handOver(_ id: String) async {
+        guard let background, let transfer = jobs[id]?.transfer, let download = try? await database.download(id),
+              let (url, ranges) = await transfer.lend(parts: 64) else { return }
+        // The app may have been opened again in the meantime.
+        guard isAway else { return ranges.forEach { transfer.settle($0, isOnDisk: false) } }
+        await save(transfer, id)
+        background.start(ranges.map { part(of: download, size: transfer.size, $0) }, url: url)
+    }
+
+    private func handOverWaiting() async {
+        guard let background, let items = try? await database.downloads() else { return }
+        let running = await background.running()
+        var space = Self.freeSpace(content) ?? .max
+        for download in items.map(\.download).filter({ $0.state == .queued }).sorted(by: { $0.queuedAt < $1.queuedAt }) {
+            guard isAway else { return }
+            guard jobs[download.id] == nil, !storing.contains(download.id), let ready = prepared[download.id], ready.isFresh,
+                  let remote = ready.remote, remote.supportsRanges, download.totalBytes ?? remote.size == remote.size else { continue }
+            let file = partURL(download)
+            var pieces = PieceMap(size: remote.size, bitmap: FileManager.default.fileExists(atPath: file.path) ? download.doneChunks : nil)
+            let done = (bitmap: pieces.bitmap, bytes: pieces.doneBytes)
+            for part in running where part.downloadId == download.id { pieces.reserve(part.range) }
+            let missing = remote.size - done.bytes
+            guard space > missing + Self.spareSpace else { return }
+            space -= missing
+
+            var ranges: [Range<Int64>] = []
+            let length = max(32 << 20, missing / 16 + PieceMap.pieceSize)
+            while let range = pieces.claim(in: 0..<remote.size, maxLength: { _ in length }) { ranges.append(range) }
+            guard !ranges.isEmpty, (try? SparseFile(url: file, size: remote.size)) != nil else { continue }
+            // Finished parts are only counted when the size is known.
+            try? await database.updateDownload(download.id) {
+                $0.totalBytes = remote.size
+                $0.chunkSize = PieceMap.pieceSize
+                $0.doneChunks = done.bitmap
+                $0.receivedBytes = done.bytes
+                $0.validator = remote.validator
+            }
+            background.start(ranges.map { part(of: download, size: remote.size, $0) }, url: remote.url)
         }
     }
 
+    private func part(of download: Download, size: Int64, _ range: Range<Int64>) -> BackgroundPart {
+        BackgroundPart(downloadId: download.id, path: download.path + ".part", fileSize: size, start: range.lowerBound, end: range.upperBound)
+    }
+
+    /// Looks up the files of the next few downloads while the app is open, because there is no time for it when it is left.
+    private func prepareNext() {
+        guard background != nil, preparing == nil else { return }
+        preparing = Task {
+            while let next = await nextUnprepared() {
+                prepared[next.id] = Prepared(remote: try? await Transfer.find(link(withLink(next)), options: makeOptions()))
+                // Not all at once, to be easy on the debrid service.
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            preparing = nil
+        }
+    }
+
+    func isPrepared(_ id: String) -> Bool { prepared[id]?.remote != nil }
+
+    private func nextUnprepared() async -> Download? {
+        guard isOnline, !isAway, let items = try? await database.downloads() else { return nil }
+        return items.map(\.download).filter { $0.state == .queued && jobs[$0.id] == nil }.sorted { $0.queuedAt < $1.queuedAt }
+            .prefix(Self.lookahead).first { prepared[$0.id]?.isFresh != true }
+    }
+
     public func didReturnToForeground() async {
-        guard let background else { return }
-        await background.cancelUnstarted()
+        isAway = false
+        await background?.cancelUnstarted()
         jobs.values.forEach { $0.transfer?.takeBack() }
         await fill()
     }
@@ -168,7 +289,36 @@ public actor DownloadQueue {
                 $0.doneChunks = pieces.bitmap
                 $0.receivedBytes = pieces.doneBytes
             }
+            await storeIfComplete(part.downloadId)
         }
+    }
+
+    /// Finishes a download that iOS has completed without the app.
+    private func storeIfComplete(_ id: String) async {
+        guard let download = try? await database.download(id), let size = download.totalBytes, jobs[id] == nil,
+              PieceMap(size: size, bitmap: download.doneChunks).isComplete, storing.insert(id).inserted else { return }
+        do {
+            try await store(download, size: size)
+        } catch {
+            CoreLog.write("Download could not be stored: \(error)")
+        }
+        storing.remove(id)
+    }
+
+    private func store(_ download: Download, size: Int64) async throws {
+        let final = content.appendingPathComponent(download.path)
+        try? FileManager.default.removeItem(at: final)
+        try FileManager.default.moveItem(at: partURL(download), to: final)
+        links[download.id] = nil
+        prepared[download.id] = nil
+        finishedInBatch.insert(download.id)
+        _ = try await database.finishDownload(download.id, size: size)
+    }
+
+    private func withLink(_ download: Download) -> Download {
+        var download = download
+        download.url = download.url ?? links[download.id]
+        return download
     }
 
     /// Deletes half-finished files that no download belongs to any more.
@@ -185,15 +335,16 @@ public actor DownloadQueue {
     }
 
     private func fill() async {
-        while isOnline, jobs.count + starting.count < limit {
-            guard let next = try? await database.nextQueuedDownload() else { return }
+        while isOnline, !isAway, jobs.count + starting.count < limit {
+            guard let next = try? await database.nextQueuedDownload() else { break }
             // Other calls may have got here while the database was busy, so check again.
-            guard jobs.count + starting.count < limit, jobs[next.id] == nil, starting.insert(next.id).inserted else { return }
+            guard !isAway, jobs.count + starting.count < limit, jobs[next.id] == nil, !storing.contains(next.id), starting.insert(next.id).inserted else { break }
             let isStarted = (try? await database.startDownload(next.id)) ?? false
             starting.remove(next.id)
             guard isStarted else { continue }
             jobs[next.id] = Job(task: Task { await self.run(next) })
         }
+        prepareNext()
     }
 
     private func end(_ id: String) async {
@@ -213,12 +364,11 @@ public actor DownloadQueue {
                 checkpoint = .init(size: size, pieces: pieces, validator: download.validator)
             }
             let part = partURL(download)
-            var source = download
-            source.url = download.url ?? links[id]
-            let transfer = try await Transfer.open(link(source), to: part, checkpoint: checkpoint, options: makeOptions())
+            let transfer = try await Transfer.open(link(withLink(download)), to: part, checkpoint: checkpoint, options: makeOptions())
             opened = transfer
             jobs[id]?.transfer = transfer
             try Task.checkCancellation()
+            if let done = try await database.download(id)?.doneChunks { transfer.adopt(done) }
             for part in await background?.running() ?? [] where part.downloadId == id { transfer.reserve(part.range) }
             guard hasSpace(for: transfer) else {
                 transfer.stop()
@@ -226,14 +376,12 @@ public actor DownloadQueue {
             }
             await save(transfer, id)
             watcher = Task { await self.watch(transfer, id) }
+            // The app was left while this was still being opened.
+            if isAway { await handOver(id) }
             try await transfer.waitUntilComplete()
             watcher?.cancel()
             await watcher?.value
-            let final = content.appendingPathComponent(download.path)
-            try? FileManager.default.removeItem(at: final)
-            try FileManager.default.moveItem(at: part, to: final)
-            links[id] = nil
-            _ = try await database.finishDownload(id, size: transfer.size)
+            try await store(download, size: transfer.size)
         } catch {
             watcher?.cancel()
             await watcher?.value
@@ -265,6 +413,7 @@ public actor DownloadQueue {
             return
         }
         let reason = Self.reason(for: error)
+        failedInBatch.insert(id)
         try? await database.updateDownload(id) { $0.state = .failed; $0.error = reason }
     }
 
@@ -309,15 +458,19 @@ public actor DownloadQueue {
         }
     }
 
+    /// iOS gets into trouble on a completely full disk.
+    private static let spareSpace: Int64 = 200_000_000
+
     private func hasSpace(for transfer: Transfer) -> Bool {
         let needed = transfer.size - transfer.status.receivedBytes
-        let folder = transfer.fileURL.deletingLastPathComponent()
+        return Self.freeSpace(transfer.fileURL.deletingLastPathComponent()).map { $0 > needed + Self.spareSpace } ?? true
+    }
+
+    private static func freeSpace(_ folder: URL) -> Int64? {
         #if canImport(Darwin)
-        let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+        return try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
         #else
-        let free = (try? FileManager.default.attributesOfFileSystem(forPath: folder.path))?[.systemFreeSize].flatMap { ($0 as? NSNumber)?.int64Value }
+        return (try? FileManager.default.attributesOfFileSystem(forPath: folder.path))?[.systemFreeSize].flatMap { ($0 as? NSNumber)?.int64Value }
         #endif
-        // Leaves some room, because iOS gets into trouble on a completely full disk.
-        return free.map { $0 > needed + 200_000_000 } ?? true
     }
 }

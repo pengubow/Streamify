@@ -37,6 +37,7 @@ final class DownloadsModel: ObservableObject {
                     let hasChanged = self?.items.map(\.id) != items.map(\.id)
                     self?.items = items
                     if hasChanged { self?.keepPictures() }
+                    if items.contains(where: { $0.download.state == .running || $0.download.state == .queued }) { services.keepAlive.request() }
                 }
             } catch { AppLog.write("Downloads: \(error)") }
         }

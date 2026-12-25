@@ -19,6 +19,7 @@ final class AppServices: ObservableObject {
     let intros: IntroDB
     let downloads: DownloadQueue
     let background: BackgroundFetcher
+    let keepAlive: KeepAlive
     let content: URL
     /// Streams are kept here while they play, and removed afterwards.
     let streamCache: URL
@@ -59,6 +60,7 @@ final class AppServices: ObservableObject {
             background: background
         )
         self.downloads = downloads
+        keepAlive = KeepAlive(downloads: downloads) { await database.settle() }
         background.whenPartEnds { await downloads.partEnded($0, isOnDisk: $1) }
 
         network.pathUpdateHandler = { path in
@@ -77,7 +79,8 @@ final class AppServices: ObservableObject {
     func willLeaveForeground() {
         let work = UIApplication.shared.beginBackgroundTask()
         Task {
-            await downloads.willLeaveForeground()
+            // While the app is kept running, its own downloader goes on and is faster.
+            if !keepAlive.isRunning { await downloads.willLeaveForeground() }
             await database.settle()
             UIApplication.shared.endBackgroundTask(work)
         }
@@ -100,7 +103,7 @@ final class AppServices: ObservableObject {
         }
         do {
             try await downloads.removeLeftovers()
-            try await downloads.start()
+            try await downloads.start(isInFront: UIApplication.shared.applicationState != .background)
             try await database.removeUnusedTitles(olderThan: Date().addingTimeInterval(-60 * 24 * 3600))
         } catch {
             AppLog.write("Start: \(error)")

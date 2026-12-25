@@ -30,6 +30,8 @@ public final class BackgroundFetcher: NSObject, BackgroundWorker, URLSessionDown
     private let lock = NSLock()
     private var session: URLSession!
     private var systemHandler: (() -> Void)?
+    /// Finished parts that are still being written down.
+    private let saving = DispatchGroup()
     private var onFinish: @Sendable (BackgroundPart, Bool) async -> Void = { _, _ in }
 
     public init(content: URL) {
@@ -81,7 +83,11 @@ public final class BackgroundFetcher: NSObject, BackgroundWorker, URLSessionDown
 
     private func finished(_ part: BackgroundPart, isOnDisk: Bool) {
         let action = lock.withLock { onFinish }
-        Task { await action(part, isOnDisk) }
+        saving.enter()
+        Task {
+            await action(part, isOnDisk)
+            saving.leave()
+        }
     }
 
     public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
@@ -111,11 +117,14 @@ public final class BackgroundFetcher: NSObject, BackgroundWorker, URLSessionDown
     }
 
     public func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        let handler = lock.withLock { () -> (() -> Void)? in
-            defer { systemHandler = nil }
-            return systemHandler
+        // Once this is answered, iOS may put the app back to sleep. So everything has to be saved first.
+        saving.notify(queue: .main) { [self] in
+            let handler = lock.withLock { () -> (() -> Void)? in
+                defer { systemHandler = nil }
+                return systemHandler
+            }
+            handler?()
         }
-        if let handler { DispatchQueue.main.async(execute: handler) }
     }
 }
 #endif

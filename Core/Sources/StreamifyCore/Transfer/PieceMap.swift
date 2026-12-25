@@ -85,6 +85,16 @@ struct PieceMap {
         }
     }
 
+    /// Adds pieces that someone else has finished.
+    mutating func merge(_ bitmap: Data) {
+        let other = PieceMap(size: size, bitmap: bitmap)
+        for piece in states.indices where other.states[piece] == .done && states[piece] != .done {
+            states[piece] = .done
+            filled[piece] = nil
+            doneBytes += length(of: piece)
+        }
+    }
+
     /// Gives back what was claimed but never finished.
     mutating func release(_ range: Range<Int64>) {
         for piece in pieces(in: range) where states[piece] == .claimed { states[piece] = .missing }

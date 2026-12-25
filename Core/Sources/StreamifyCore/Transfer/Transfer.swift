@@ -97,11 +97,16 @@ public final class Transfer: @unchecked Sendable {
     private var isLent = false
 
     public static func open(_ source: @escaping LinkSource, to fileURL: URL, checkpoint: Checkpoint? = nil, options: Options) async throws -> Transfer {
-        let connection = Connection(timeout: options.timeout)
-        defer { connection.close() }
-        let remote = try await connection.probe(try await source())
+        let remote = try await find(source, options: options)
         if let checkpoint, checkpoint.size != remote.size { throw TransferError.fileChanged }
         return try Transfer(source: source, remote: remote, fileURL: fileURL, checkpoint: checkpoint, options: options)
+    }
+
+    /// Follows a link to the file behind it.
+    static func find(_ source: LinkSource, options: Options) async throws -> RemoteFile {
+        let connection = Connection(timeout: options.timeout)
+        defer { connection.close() }
+        return try await connection.probe(try await source())
     }
 
     private init(source: @escaping LinkSource, remote: RemoteFile, fileURL: URL, checkpoint: Checkpoint?, options: Options) throws {
@@ -424,8 +429,15 @@ public final class Transfer: @unchecked Sendable {
 
     /// Settles a lent part: either it is on disk now, or it goes back to be fetched here.
     func settle(_ range: Range<Int64>, isOnDisk: Bool) {
+        change { if isOnDisk { $0.record(range) } else { $0.release(range) } }
+    }
+
+    /// Takes over what iOS has finished since the checkpoint was read.
+    func adopt(_ bitmap: Data) { change { $0.merge(bitmap) } }
+
+    private func change(_ action: (inout PieceMap) -> Void) {
         let (isComplete, idle) = state.withLock { () -> (Bool, [CheckedContinuation<Void, Never>]) in
-            if isOnDisk { pieces.record(range) } else { pieces.release(range) }
+            action(&pieces)
             state.broadcast()
             return (pieces.isComplete, takeIdle())
         }

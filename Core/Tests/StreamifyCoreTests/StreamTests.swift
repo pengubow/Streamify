@@ -281,6 +281,68 @@ func torrentioReply(_ base: String) -> [String: Any] {
         #expect(try Data(contentsOf: folder.appendingPathComponent(file.path)) == server.body)
     }
 
+    /// Leaving the app with a queue: iOS also gets the ones that have not started, and they are finished without the app.
+    @Test func waitingDownloadsAreHandedOverToo() async throws {
+        let server = try TestServer(size: 40 << 20)
+        defer { server.stop() }
+        server.change { $0.bytesPerSecond = 1 << 20 }
+        let background = FakeBackground()
+        let world = try await makeWorld(server, limit: 1, background: background)
+        let streams = try await world.finder.options(for: ref).filter { $0.identity.infoHash != nil }
+        var ids: [String] = []
+        for stream in streams.prefix(2) { ids.append(try #require(try await world.queue.add(stream, for: ref)?.id)) }
+        #expect(ids.count == 2 && Set(ids).count == 2)
+        #expect(try await waitFor { try await world.queue.transfer(for: ref)?.status.receivedBytes ?? 0 > 1 << 20 })
+        #expect(await waitForPrepared(world.queue, ids[1]))
+
+        await world.queue.willLeaveForeground()
+        let second = background.parts.filter { $0.downloadId == ids[1] }
+        #expect(background.parts.contains { $0.downloadId == ids[0] })
+        #expect(second.first?.start == 0 && second.last?.end == Int64(server.body.count))
+        #expect(zip(second, second.dropFirst()).allSatisfy { $0.end == $1.start })
+        // Leaving again must not ask for the same parts twice.
+        let count = background.parts.count
+        await world.queue.willLeaveForeground()
+        #expect(background.parts.count == count)
+
+        for part in second {
+            try deliver(part, from: server)
+            await world.queue.partEnded(part, isOnDisk: true)
+        }
+        let file = try #require(try await world.database.files(for: ref).first)
+        #expect(file.id == ids[1])
+        #expect(try Data(contentsOf: folder.appendingPathComponent(file.path)) == server.body)
+        // Nothing new starts while the app is away.
+        #expect(try await world.database.downloads().map(\.id) == [ids[0]])
+    }
+
+    private func waitForPrepared(_ queue: DownloadQueue, _ id: String) async -> Bool {
+        (try? await waitFor { await queue.isPrepared(id) }) ?? false
+    }
+
+    @Test func progressCountsTheWholeQueue() async throws {
+        let server = try TestServer(size: 6 << 20)
+        defer { server.stop() }
+        server.change { $0.bytesPerSecond = 1 << 20 }
+        let world = try await makeWorld(server, limit: 1)
+        await world.queue.beginBatch()
+        #expect(try await world.queue.progress().fraction == 1)
+        for stream in try await world.finder.options(for: ref).prefix(2) { try await world.queue.add(stream, for: ref) }
+        let start = try await world.queue.progress()
+        #expect(start.count == 2 && start.waiting.count == 2 && start.fraction < 0.5)
+
+        var seen: [QueueProgress] = [start]
+        let isDone = try await waitFor(20) {
+            seen.append(try await world.queue.progress())
+            return seen.last!.waiting.isEmpty
+        }
+        #expect(isDone)
+        #expect(seen.allSatisfy { $0.count == 2 && (0...1).contains($0.fraction) })
+        // The bar never jumps back noticeably.
+        #expect(zip(seen, seen.dropFirst()).allSatisfy { $1.fraction > $0.fraction - 0.05 })
+        #expect(seen.last?.finished == 2 && seen.last?.failed == 0 && seen.last?.fraction == 1)
+    }
+
     @Test func partsCountEvenWhenTheAppWasClosed() async throws {
         let server = try TestServer(size: 40 << 20)
         defer { server.stop() }
