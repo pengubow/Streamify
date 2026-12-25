@@ -1,32 +1,28 @@
-import AVFoundation
 import BackgroundTasks
 import StreamifyCore
 import UIKit
 
-/// Keeps the app running after it is left while something downloads, in the best way that works:
-/// 1. A task of iOS 26, with progress on the lock screen. iOS only allows it when the app is signed under its own ID.
-/// 2. Silent sound, which works with every signature.
-/// 3. Neither. Then iOS gets the downloads and fetches them by itself.
+/// Keeps the app running after it is left while something downloads. iOS shows the progress on the lock screen,
+/// with a button to stop it. Needs iOS 26. Without it, or when iOS ends it early, iOS gets the downloads instead.
 @MainActor
 final class KeepAlive {
     /// iOS ends a task whose progress stands still, so even a small step has to count.
     private static let steps = 1_000_000
+    /// Holds the prefix that is being registered, to notice when that made the app crash.
+    private static let trialKey = "backgroundTrial"
+    private static let crashedKey = "backgroundCrashed"
 
     private let downloads: DownloadQueue
     private let onStop: () async -> Void
     private var task: BGTask?
     private var follower: Task<Void, Never>?
-    /// A name can only be registered once, so it is kept until a task has used it.
-    private var spareName: String?
-    private var requestedAt: Date?
+    private var starting: Task<Void, Never>?
+    /// The name that is being tried, and what iOS had to say about it.
+    private var trial: (name: String, problem: NSError?)?
+    private var workingPrefix: String?
     private var nextTry = Date.distantPast
     private var isRefused = false
-
-    private let sound = SilentSound()
-    private var soundWatcher: Task<Void, Never>?
-    private var interruptions: NSObjectProtocol?
     private var isAway = false
-    private var hasDownloads = false
     /// What was there when the app was left, for the log.
     private var before: (date: Date, bytes: [String: Int64])?
 
@@ -34,15 +30,16 @@ final class KeepAlive {
     init(downloads: DownloadQueue, onStop: @escaping () async -> Void) {
         self.downloads = downloads
         self.onStop = onStop
-        interruptions = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
-            let hasBegun = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue
-            MainActor.assumeIsolated { self?.interrupted(hasBegun: hasBegun) }
+        let defaults = UserDefaults.standard
+        if let prefix = defaults.string(forKey: Self.trialKey) {
+            defaults.removeObject(forKey: Self.trialKey)
+            defaults.set((defaults.stringArray(forKey: Self.crashedKey) ?? []) + [prefix], forKey: Self.crashedKey)
+            AppLog.write("Background: \(prefix)* made the app stop, it is not used any more")
         }
     }
 
     /// Call whenever the list of downloads changes.
     func update(hasDownloads: Bool) {
-        self.hasDownloads = hasDownloads
         if hasDownloads { request() }
     }
 
@@ -51,23 +48,15 @@ final class KeepAlive {
     /// Call when the app is about to be left, while it is still in front.
     func leave() async {
         isAway = true
-        // Before anything that takes time, because in the background iOS may not allow it any more.
-        let hasSound = hasDownloads && task == nil && sound.start()
-        guard let progress = try? await downloads.progress(), !progress.waiting.isEmpty, isAway else { return stopSound() }
+        guard let progress = try? await downloads.progress(), !progress.waiting.isEmpty, isAway else { return }
         before = (Date(), Dictionary(progress.waiting.map { ($0.id, $0.download.receivedBytes) }) { first, _ in first })
-        guard task == nil else { return stopSound() }
-        if hasSound || sound.start() {
-            watchSound()
-        } else {
-            AppLog.write("Background: iOS gets the downloads")
-            await downloads.willLeaveForeground()
-        }
+        guard task == nil else { return }
+        await downloads.willLeaveForeground()
     }
 
     func comeBack() async {
         isAway = false
-        let way = task != nil ? "task" : sound.isPlaying ? "sound" : "iOS"
-        stopSound()
+        let way = task != nil ? "task" : "iOS"
         await downloads.didReturnToForeground()
         guard let before else { return }
         self.before = nil
@@ -79,99 +68,84 @@ final class KeepAlive {
         AppLog.write("Background: away for \(seconds) s (\(way)), \(before.bytes.keys.filter { left[$0] == nil }.count) done, \(Format.size(received)) more of the others")
     }
 
-    private func watchSound() {
-        soundWatcher?.cancel()
-        soundWatcher = Task {
-            var last = (fraction: -1.0, date: Date())
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
-                guard !Task.isCancelled, isAway, let progress = try? await downloads.progress() else { continue }
-                if progress.waiting.isEmpty {
-                    AppLog.write("Background: all downloads are done")
-                    await onStop()
-                    return stopSound()
-                }
-                if progress.fraction != last.fraction { last = (progress.fraction, Date()) }
-                // Without a connection there is no reason to use the battery. iOS waits for one better.
-                guard Date().timeIntervalSince(last.date) > 300 else { continue }
-                AppLog.write("Background: nothing arrived for 5 minutes, iOS gets the downloads")
-                await downloads.willLeaveForeground()
-                await onStop()
-                return stopSound()
-            }
-        }
-    }
-
-    private func stopSound() {
-        soundWatcher?.cancel()
-        soundWatcher = nil
-        sound.stop()
-    }
-
-    /// A call or an alarm stops the sound, and then iOS may put the app to sleep.
-    private func interrupted(hasBegun: Bool) {
-        guard isAway, task == nil, before != nil else { return }
-        if hasBegun, soundWatcher != nil {
-            AppLog.write("Background: the sound was interrupted, iOS gets the downloads")
-            soundWatcher?.cancel()
-            soundWatcher = nil
-            Task { await downloads.willLeaveForeground() }
-        } else if !hasBegun, soundWatcher == nil {
-            sound.stop()
-            guard sound.start() else { return }
-            watchSound()
-            Task { await downloads.didReturnToForeground() }
-        }
-    }
-
-    // The task of iOS 26
+    // Starting the task
 
     /// Does nothing when it is already running, or can't be started right now.
     private func request() {
-        guard #available(iOS 26.0, *), task == nil, !isRefused, Date() > nextTry, UIApplication.shared.applicationState == .active else { return }
-        if let requestedAt, Date().timeIntervalSince(requestedAt) < 30 { return }
-        guard let name = spareName ?? register() else { return }
-        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: name)
-        let request = BGContinuedProcessingTaskRequest(identifier: name, title: "Downloading", subtitle: "Starting")
-        // Now or not at all. A waiting request would not start any more once the app is left.
-        request.strategy = .fail
-        do {
-            try BGTaskScheduler.shared.submit(request)
-            requestedAt = Date()
-            // Under some signatures iOS accepts it and then never starts it.
-            Task {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                guard task == nil, requestedAt != nil else { return }
-                isRefused = true
-                BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: name)
-                AppLog.write("Background: iOS accepted the task but did not start it. App ID: \(Bundle.main.bundleIdentifier ?? "none")")
-            }
-        } catch {
-            requestedAt = nil
-            nextTry = Date().addingTimeInterval(60)
-            isRefused = (error as? BGTaskScheduler.Error)?.code == .notPermitted
-            AppLog.write("Background: iOS did not start the task (\(error)). App ID: \(Bundle.main.bundleIdentifier ?? "none")")
+        guard #available(iOS 26.0, *), task == nil, starting == nil, !isRefused, Date() > nextTry,
+              UIApplication.shared.applicationState == .active else { return }
+        starting = Task {
+            await start()
+            starting = nil
         }
     }
 
+    /// iOS drops a task without a word when its name doesn't fit the signature. So each name has to prove itself.
     @available(iOS 26.0, *)
-    private func register() -> String? {
-        let patterns = Bundle.main.object(forInfoDictionaryKey: "BGTaskSchedulerPermittedIdentifiers") as? [String] ?? []
-        guard let pattern = patterns.first(where: { $0.hasSuffix(".*") }) else { return nil }
-        let name = String(pattern.dropLast()) + UUID().uuidString
-        let isKnown = BGTaskScheduler.shared.register(forTaskWithIdentifier: name, using: .main) { [weak self] task in
+    private func start() async {
+        let crashed = UserDefaults.standard.stringArray(forKey: Self.crashedKey) ?? []
+        if workingPrefix == nil {
+            AppLog.write("Background: signed as \(AppSignature.appID ?? "unknown"), bundle ID \(Bundle.main.bundleIdentifier ?? "unknown")")
+        }
+        for prefix in workingPrefix.map({ [$0] }) ?? PermittedTasks.prefixes.filter({ !crashed.contains($0) }) {
+            guard task == nil, UIApplication.shared.applicationState == .active else { return }
+            let name = prefix + UUID().uuidString
+            guard register(name, prefix: prefix) else {
+                AppLog.write("Background: \(prefix)* could not be registered")
+                continue
+            }
+            submit(name)
+            // It starts within a tenth of a second when everything is fine.
+            for _ in 0..<30 where task == nil && trial?.problem == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+            guard task == nil else {
+                if workingPrefix == nil { AppLog.write("Background: \(prefix)* works") }
+                workingPrefix = prefix
+                return
+            }
+            let problem = trial?.problem
+            trial = nil
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: name)
+            AppLog.write("Background: \(prefix)* did not start: \(problem.map { "\($0.domain) \($0.code) \($0.localizedDescription)" } ?? "no reason given")")
+            let code = problem.flatMap { BGTaskScheduler.Error.Code(rawValue: $0.code) }
+            if code == .immediateRunIneligible || code == .tooManyPendingTaskRequests {
+                // The phone is busy. That says nothing about the name.
+                nextTry = Date().addingTimeInterval(60)
+                return
+            }
+        }
+        if workingPrefix == nil { isRefused = true } else { nextTry = Date().addingTimeInterval(60) }
+    }
+
+    @available(iOS 26.0, *)
+    private func register(_ name: String, prefix: String) -> Bool {
+        PermittedTasks.allow(name, prefix: prefix)
+        UserDefaults.standard.set(prefix, forKey: Self.trialKey)
+        defer { UserDefaults.standard.removeObject(forKey: Self.trialKey) }
+        return BGTaskScheduler.shared.register(forTaskWithIdentifier: name, using: .main) { [weak self] task in
             MainActor.assumeIsolated {
                 guard let self, let task = task as? BGContinuedProcessingTask else { return task.setTaskCompleted(success: false) }
                 self.begin(task)
             }
         }
-        guard isKnown else {
-            isRefused = true
-            AppLog.write("Background: iOS does not allow the task. App ID: \(Bundle.main.bundleIdentifier ?? "none")")
-            return nil
+    }
+
+    @available(iOS 26.0, *)
+    private func submit(_ name: String) {
+        trial = (name, nil)
+        let request = BGContinuedProcessingTaskRequest(identifier: name, title: "Downloading", subtitle: "Starting")
+        // Now or not at all. A waiting request would not start any more once the app is left.
+        request.strategy = .fail
+        let scheduler = BGTaskScheduler.shared
+        // iOS 27 has a new call that also reports problems found later. Called by name, because older SDKs don't have it.
+        let selector = NSSelectorFromString("submitTaskRequest:completionHandler:")
+        if scheduler.responds(to: selector) {
+            let done: @convention(block) (NSError?) -> Void = { [weak self] error in
+                DispatchQueue.main.async { MainActor.assumeIsolated { if self?.trial?.name == name { self?.trial?.problem = error } } }
+            }
+            _ = scheduler.perform(selector, with: request, with: unsafeBitCast(done, to: AnyObject.self))
+        } else {
+            do { try scheduler.submit(request) } catch { trial?.problem = error as NSError }
         }
-        spareName = name
-        return name
     }
 
     @available(iOS 26.0, *)
@@ -179,9 +153,6 @@ final class KeepAlive {
         guard self.task == nil else { return task.setTaskCompleted(success: false) }
         AppLog.write("Background: started")
         self.task = task
-        spareName = nil
-        requestedAt = nil
-        stopSound()
         task.expirationHandler = { [weak self] in
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.expire(task) } }
         }
