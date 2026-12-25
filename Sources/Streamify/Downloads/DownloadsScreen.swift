@@ -3,9 +3,10 @@ import SwiftUI
 
 struct DownloadsScreen: View {
     @EnvironmentObject private var downloads: DownloadsModel
+    @EnvironmentObject private var router: Router
 
     var body: some View {
-        TitledScreen(title: "Downloads") {
+        TitledScreen(title: "Downloads", layer: AnyView(CardLayer(tab: .downloads)), isBarAway: router.areBarsAway) {
             if downloads.items.isEmpty, downloads.finished.isEmpty {
                 if downloads.hasLoaded { Message(icon: "arrow.down.circle", text: "No downloads").padding(.top, 180) }
             } else {

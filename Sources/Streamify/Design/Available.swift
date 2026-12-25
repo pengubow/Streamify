@@ -9,14 +9,39 @@ enum GlassTone {
     static let bar = 0.62
 }
 
+private struct IsCardCover: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Set in the copy of a poster that a closing card turns into.
+    var isCardCover: Bool {
+        get { self[IsCardCover.self] }
+        set { self[IsCardCover.self] = newValue }
+    }
+}
+
+extension UIHostingController {
+    /// For views that move around on screen and must not react to its edges.
+    func ignoreSafeArea() {
+        if #available(iOS 16.4, *) { safeAreaRegions = [] }
+    }
+}
+
 private struct GlassBackground<S: InsettableShape>: ViewModifier {
     let shape: S
     let darkness: Double
     let isInteractive: Bool
     @Environment(\.accessibilityReduceTransparency) private var isOpaque
+    @Environment(\.isCardCover) private var isCover
 
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
+        if isCover {
+            // Glass flickers when it fades or changes size. For that moment a plain copy looks calmer.
+            content
+                .background(shape.fill(.black.opacity(darkness)))
+                .overlay(shape.strokeBorder(.white.opacity(0.16), lineWidth: 1))
+        } else if #available(iOS 26.0, *) {
             content.glassEffect(.regular.tint(.black.opacity(darkness)).interactive(isInteractive), in: shape)
         } else {
             content

@@ -32,8 +32,7 @@ final class HomeModel: ObservableObject {
     private let services: AppServices
     private var feeds: [String: [Title]] = [:]
     private var genreTasks: [Task<Void, Never>] = []
-    private var firstPick: Task<Void, Never>?
-    private var recentlyFeatured: [String] = []
+    private var featuredTask: Task<Void, Never>?
     private var settingsWatcher: AnyCancellable?
 
     init(services: AppServices) {
@@ -43,12 +42,12 @@ final class HomeModel: ObservableObject {
         follow(database.observeList()) { $0.list = $1 }
         follow(database.observeFeed(FeedKind.trending.name)) { model, feed in
             model.trending = feed.titles
-            model.showFirst()
+            model.pickFeatured()
         }
         // Also runs right away with the current values.
         settingsWatcher = services.settings.$genres.combineLatest(services.settings.$tmdbKey)
             .debounce(for: .milliseconds(50), scheduler: RunLoop.main)
-            .sink { [weak self] genres, _ in self?.show(genres.isEmpty ? [.action, .comedy, .drama, .sciFi] : genres) }
+            .sink { [weak self] genres, _ in self?.show(Self.shown(genres)) }
     }
 
     private func follow<Value>(_ stream: AsyncThrowingStream<Value, Error>, _ update: @escaping (HomeModel, Value) -> Void) {
@@ -63,6 +62,8 @@ final class HomeModel: ObservableObject {
             }
         }
     }
+
+    private static func shown(_ genres: [Genre]) -> [Genre] { genres.isEmpty ? [.action, .comedy, .drama, .sciFi] : genres }
 
     private func show(_ chosen: [Genre]) {
         genreTasks.forEach { $0.cancel() }
@@ -115,41 +116,48 @@ final class HomeModel: ObservableObject {
 
     // The main card
 
-    private func showFirst() {
-        guard featured == nil, firstPick == nil, !trending.isEmpty else { return }
-        // One that was opened or shown before has its logo already, so the card is there right away.
-        if let ready = pick(where: { $0.detailsLoadedAt != nil }) {
-            show(ready)
-        } else {
-            firstPick = Task { await showAnother() }
+    /// Picks one title each time the app starts, and stays with it.
+    private func pickFeatured() {
+        guard featuredTask == nil, !trending.isEmpty else { return }
+        featuredTask = Task {
+            guard let pick = await randomTitle() else { return }
+            // With a slow connection the card shows up with what is known, and its logo follows.
+            let fallback = Task {
+                try await Task.sleep(nanoseconds: 3_000_000_000)
+                show(pick)
+            }
+            let complete = await load(pick)
+            fallback.cancel()
+            show(complete)
         }
     }
 
-    /// Changes the main card to something else, once everything on it has loaded.
-    func showAnother() async {
-        guard let next = pick(where: { _ in true }) else { return }
-        try? await services.catalog.loadDetails(of: next.title)
-        let title = (try? await services.database.title(next.title.id)) ?? next.title
+    private func show(_ next: Featured) {
+        withAnimation(.easeInOut(duration: 0.35)) { featured = next }
+    }
+
+    /// Anything from Home. One time in ten it is something from Continue Watching.
+    private func randomTitle() async -> Featured? {
+        let database = services.database
+        if Double.random(in: 0..<1) < 0.1, let item = try? await database.continueWatching().randomElement() {
+            return Featured(title: item.title, ref: item.progress.ref)
+        }
+        var titles = trending
+        for genre in Self.shown(services.settings.genres) {
+            for kind in TitleKind.allCases { titles += (try? await database.feed(FeedKind.genre(genre, kind).name))?.titles ?? [] }
+        }
+        return titles.filter { !Featured.artworks(of: $0).isEmpty }.randomElement().map { Featured(title: $0) }
+    }
+
+    /// Gets the logo and the large picture ready.
+    private func load(_ pick: Featured) async -> Featured {
+        try? await services.catalog.loadDetails(of: pick.title)
+        let title = (try? await services.database.title(pick.title.id)) ?? pick.title
         if let logo = title.logo { _ = await ImageStore.shared.image(logo, size: .logo, length: TitleLogo.length) }
         for artwork in Featured.artworks(of: title) {
             if await ImageStore.shared.image(artwork, size: .largePoster, length: Featured.length) != nil { break }
         }
-        guard !Task.isCancelled else { return }
-        withAnimation(.easeInOut(duration: 0.8)) { show(Featured(title: title, ref: next.ref)) }
-    }
-
-    private func show(_ next: Featured) {
-        featured = next
-        recentlyFeatured = recentlyFeatured.suffix(14) + [next.title.id]
-    }
-
-    /// Anything from Home at random. One time in ten it is something from Continue Watching.
-    private func pick(where isWanted: (Title) -> Bool) -> Featured? {
-        let started = watching.filter { $0.title.id != featured?.title.id && isWanted($0.title) }
-        if Double.random(in: 0..<1) < 0.1, let item = started.randomElement() { return Featured(title: item.title, ref: item.progress.ref) }
-        let all = (trending + genres.flatMap(\.titles)).filter { !Featured.artworks(of: $0).isEmpty && $0.id != featured?.title.id && isWanted($0) }
-        let title = all.filter { !recentlyFeatured.contains($0.id) }.randomElement() ?? all.randomElement()
-        return title.map { Featured(title: $0) }
+        return Featured(title: title, ref: pick.ref)
     }
 }
 

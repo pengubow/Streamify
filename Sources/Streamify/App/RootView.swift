@@ -17,7 +17,7 @@ struct RootView: View {
             page(.home) { HomeScreen(model: home) }
             page(.downloads) { DownloadsScreen() }
             page(.settings) { SettingsScreen() }
-            TabBar(router: router)
+            TabBar(router: router).leavesForCard(.bottom, isAway: router.areBarsAway)
         }
         // The keyboard must never move anything here. That was the 1.x search bug.
         .ignoresSafeArea(.keyboard)

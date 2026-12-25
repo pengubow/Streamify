@@ -166,6 +166,9 @@ struct Segments<Value: Hashable>: View {
 struct TitledScreen<Content: View>: View {
     let title: String
     var bottomRoom = Metrics.bottomRoom
+    /// Lies above the rows and below the title.
+    var layer: AnyView?
+    var isBarAway = false
     @ViewBuilder let content: Content
     @State private var isScrolled = false
     @State private var space = UUID().uuidString
@@ -181,6 +184,8 @@ struct TitledScreen<Content: View>: View {
             let isUnder = offset > 4
             if isUnder != isScrolled { withAnimation(.quick) { isScrolled = isUnder } }
         }
+        .accessibilityHidden(isBarAway)
+        .overlay { layer }
         .overlay(alignment: .top) {
             Text(title)
                 .font(.system(size: 28, weight: .bold))
@@ -189,8 +194,21 @@ struct TitledScreen<Content: View>: View {
                 .padding(.horizontal, Metrics.edge)
                 .background(BarBlur().opacity(isScrolled ? 1 : 0))
                 .accessibilityAddTraits(.isHeader)
+                .leavesForCard(.top, isAway: isBarAway)
         }
         .background(Color.black.ignoresSafeArea())
+    }
+}
+
+extension View {
+    /// Slides a bar out over its edge of the screen while a card is open.
+    func leavesForCard(_ edge: VerticalEdge, isAway: Bool) -> some View {
+        let movesLess = UIAccessibility.isReduceMotionEnabled
+        return offset(y: isAway && !movesLess ? (edge == .top ? -140 : 140) : 0)
+            .opacity(isAway && movesLess ? 0 : 1)
+            .animation(.tab, value: isAway)
+            .allowsHitTesting(!isAway)
+            .accessibilityHidden(isAway)
     }
 }
 

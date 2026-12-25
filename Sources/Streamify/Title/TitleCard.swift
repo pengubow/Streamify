@@ -69,9 +69,9 @@ private struct TitlePage: View {
     private var artwork: some View {
         Color.clear
             .aspectRatio(1 / 1.2, contentMode: .fit)
-            // The small poster is already in memory and fills in until the large picture is there.
-            .overlay(alignment: .top) { Picture(artwork: model.title.poster, size: .poster, length: Poster.length) }
-            .overlay(alignment: .top) { Picture(artworks: HomeModel.Featured.artworks(of: model.title), size: .largePoster, length: HomeModel.Featured.length) }
+            .overlay(alignment: .top) {
+                GeometryReader { LargeArtwork(title: model.title).frame(width: $0.size.width, height: $0.size.width / HomeModel.Featured.ratio) }
+            }
             .clipped()
             .mask(LinearGradient(stops: [.init(color: .black, location: 0.5), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom))
     }

@@ -15,7 +15,6 @@ struct HomeScreen: View {
     @StateObject private var tint = ArtworkTint()
     @State private var scroll = ScrollPosition()
     @State private var isCompact = false
-    @Environment(\.scenePhase) private var phase
     private let space = "home"
 
     var body: some View {
@@ -24,25 +23,14 @@ struct HomeScreen: View {
             feed
                 .opacity(router.isSearching ? 0 : 1)
                 .allowsHitTesting(!router.isSearching)
-                .accessibilityHidden(router.isSearching)
+                .accessibilityHidden(router.isSearching || router.isCardOpen)
             HomeBarAndSearch(services: services, trending: model.trending, isCompact: isCompact, tint: tint.color)
         }
         .task(id: model.featured?.title.id) {
             let title = model.featured?.title
             await tint.load([title?.cover, title?.poster, title?.backdrop])
         }
-        .task(id: isCycling) {
-            while isCycling {
-                try? await Task.sleep(nanoseconds: 12_000_000_000)
-                guard !Task.isCancelled else { return }
-                // Further down the change would only be seen as a flicker of the background.
-                if scroll.offset < 300, !AppDelegate.isPlayerOpen { await model.showAnother() }
-            }
-        }
     }
-
-    /// The main card only changes while someone can see it.
-    private var isCycling: Bool { phase == .active && router.tab == .home && !router.isCardOpen && !router.isSearching && router.picking == nil }
 
     private var feed: some View {
         ScrollViewReader { reader in
@@ -129,8 +117,9 @@ private struct HomeBarAndSearch: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            if isOpen { results.transition(.opacity) }
-            bar
+            if isOpen { results.transition(.opacity).accessibilityHidden(router.isCardOpen) }
+            CardLayer(tab: .home)
+            bar.leavesForCard(.top, isAway: router.areBarsAway)
         }
         .onChange(of: isOpen) { isOpen in
             guard !isOpen else { return }

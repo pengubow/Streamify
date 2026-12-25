@@ -14,7 +14,10 @@ enum AppTab: Int, CaseIterable, Identifiable {
 @MainActor
 final class Router: ObservableObject {
     @Published var tab = AppTab.home
-    @Published private(set) var isCardOpen = false
+    @Published private(set) var card: CardController?
+    var isCardOpen: Bool { card != nil }
+    /// The bars make room while a card covers the screen, and come back as soon as it starts to close.
+    @Published private(set) var areBarsAway = false
     /// The poster that the open card came from.
     @Published private(set) var hiddenSource: String?
     @Published var picking: VersionRequest?
@@ -34,8 +37,7 @@ final class Router: ObservableObject {
 
     /// `source` names the poster that the card grows out of.
     func open(_ title: Title, from source: String, at ref: MediaRef? = nil) {
-        guard !isCardOpen, let top = PlayerPresenter.topController else { return }
-        isCardOpen = true
+        guard !isCardOpen else { return }
         let state = CardState()
         let page = TitleCard(title: title, start: ref, state: state)
             .modifier(Prompts(isCard: true))
@@ -45,14 +47,15 @@ final class Router: ObservableObject {
             .environmentObject(services.settings)
             .foregroundStyle(.white)
             .tint(.white)
-        let card = CardController(source: source, state: state, page: AnyView(page)) { [weak self] in
-            self?.hiddenSource = source
-        } onLand: { [weak self] in
-            self?.hiddenSource = nil
-        } onClose: { [weak self] in
-            self?.isCardOpen = false
+        card = CardController(source: source, state: state, page: AnyView(page)) { [weak self] stage in
+            switch stage {
+            case .growing: self?.areBarsAway = true
+            case .covering: self?.hiddenSource = source
+            case .shrinking: self?.areBarsAway = false
+            case .landed: self?.hiddenSource = nil
+            case .gone: self?.card = nil
+            }
         }
-        top.present(card, animated: false)
     }
 
     /// Shows the versions of a movie or episode and downloads the picked one.

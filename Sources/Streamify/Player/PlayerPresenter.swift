@@ -15,7 +15,7 @@ final class PlayerPresenter {
         top.present(controller, animated: true) { Self.turn(to: .landscapeRight, controller) }
     }
 
-    static var topController: UIViewController? {
+    private static var topController: UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
         while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }

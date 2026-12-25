@@ -175,16 +175,29 @@ struct FeaturedCard: View {
                     router.toggleList(title, isInList: isInList)
                 }
             }
-            .cardSource(source, radius: 26) {
+            .cardSource(source, radius: 26, hasShadow: true) {
                 FeaturedArtwork(title: title).overlay(alignment: .bottom) {
                     FeaturedDetails(featured: featured, isInList: isInList, isBusy: false, play: {}, toggleList: {})
                 }
             }
-            .shadow(color: .black.opacity(0.35), radius: 22, y: 12)
             .padding(.horizontal, Metrics.edge)
     }
 
     private func open() { router.open(title, from: source) }
+}
+
+/// The large picture of a title. Cropped the same way everywhere, so the main card and the page that grows out of it match.
+struct LargeArtwork: View {
+    let title: Title
+
+    var body: some View {
+        Color.clear
+            .aspectRatio(HomeModel.Featured.ratio, contentMode: .fit)
+            // The small poster is usually in memory and fills in until the large picture is there.
+            .overlay(alignment: .top) { Picture(artwork: title.poster, size: .poster, length: Poster.length) }
+            .overlay(alignment: .top) { Picture(artworks: HomeModel.Featured.artworks(of: title), size: .largePoster, length: HomeModel.Featured.length) }
+            .clipped()
+    }
 }
 
 private struct FeaturedArtwork: View {
@@ -192,11 +205,8 @@ private struct FeaturedArtwork: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
-        Color.row
-            .aspectRatio(HomeModel.Featured.ratio, contentMode: .fit)
-            .overlay {
-                Picture(artworks: HomeModel.Featured.artworks(of: title), size: .largePoster, length: HomeModel.Featured.length).id(title.id).transition(.opacity)
-            }
+        LargeArtwork(title: title).id(title.id).transition(.opacity)
+            .background(Color.row)
             .overlay(LinearGradient(stops: [.init(color: .clear, location: 0.42), .init(color: .black.opacity(0.5), location: 0.68), .init(color: .black.opacity(0.9), location: 1)], startPoint: .top, endPoint: .bottom))
             .clipShape(shape)
             .overlay(shape.strokeBorder(.white.opacity(0.14), lineWidth: 1))

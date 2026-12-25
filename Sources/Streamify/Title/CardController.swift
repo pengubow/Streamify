@@ -10,10 +10,47 @@ final class CardState: ObservableObject {
     fileprivate(set) var close: () -> Void = {}
 }
 
+enum CardStage {
+    case growing
+    /// The poster is hidden behind the card.
+    case covering
+    case shrinking
+    /// The card lies exactly on its poster again.
+    case landed
+    case gone
+}
+
+/// Where an open card is drawn: above the content of its screen, and below the bars.
+struct CardLayer: View {
+    let tab: AppTab
+    @EnvironmentObject private var router: Router
+
+    var body: some View {
+        if router.tab == tab, let card = router.card {
+            Host(controller: card).id(ObjectIdentifier(card)).ignoresSafeArea().transition(.identity)
+        }
+    }
+
+    private struct Host: UIViewControllerRepresentable {
+        let controller: CardController
+        func makeUIViewController(context: Context) -> CardController { controller }
+        func updateUIViewController(_ controller: CardController, context: Context) {}
+    }
+}
+
 /// Shows a page over the whole screen. It grows out of a poster, can be pulled down with a finger,
 /// and goes back into the poster when let go.
 final class CardController: UIViewController, UIGestureRecognizerDelegate {
     private enum Phase { case small, open, pulled, closing }
+
+    /// The place of the poster, and how much the page has to shrink to be as wide.
+    private struct Spot {
+        let frame: CGRect
+        let radius: CGFloat
+        let scale: CGFloat
+        /// The height of the poster, measured on the unscaled page.
+        var height: CGFloat { frame.height / scale }
+    }
 
     /// Close to the corners of the screen itself, so they only show while the card moves.
     private static let edgeRadius: CGFloat = 44
@@ -21,30 +58,26 @@ final class CardController: UIViewController, UIGestureRecognizerDelegate {
     private let source: String
     private let state: CardState
     private let page: UIHostingController<AnyView>
-    private let onCover: () -> Void
-    private let onLand: () -> Void
-    private let onClose: () -> Void
+    private let onStage: (CardStage) -> Void
 
     private let dim = UIView()
     private let card = UIView()
     /// Looks like the poster and lies on top of the page while the card is small.
     private var cover: UIHostingController<AnyView>?
+    /// Only for posters that have a shadow.
+    private var shadow: CardShadowView?
     private var phase = Phase.small
     private weak var scroll: UIScrollView?
     private var startedAtTop = false
     private var pullStart = CGPoint.zero
     private var pullBase = CGPoint.zero
 
-    /// `onCover` runs once the card hides the poster, `onLand` when it is back, and `onClose` when it is gone.
-    init(source: String, state: CardState, page: AnyView, onCover: @escaping () -> Void, onLand: @escaping () -> Void, onClose: @escaping () -> Void) {
+    init(source: String, state: CardState, page: AnyView, onStage: @escaping (CardStage) -> Void) {
         self.source = source
         self.state = state
         self.page = UIHostingController(rootView: page)
-        self.onCover = onCover
-        self.onLand = onLand
-        self.onClose = onClose
+        self.onStage = onStage
         super.init(nibName: nil, bundle: nil)
-        modalPresentationStyle = .overFullScreen
         overrideUserInterfaceStyle = .dark
         state.close = { [weak self] in self?.close() }
     }
@@ -54,26 +87,31 @@ final class CardController: UIViewController, UIGestureRecognizerDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
-        view.accessibilityViewIsModal = true
         dim.backgroundColor = .black
         dim.alpha = 0
+        view.addSubview(dim)
+
+        let place = CardPlace.named(source)
+        if let place, place.hasShadow {
+            let shadow = CardShadowView(radius: place.radius)
+            shadow.alpha = 0
+            view.addSubview(shadow)
+            self.shadow = shadow
+        }
+
         card.backgroundColor = UIColor(white: 0.055, alpha: 1)
         card.clipsToBounds = true
         card.layer.cornerCurve = .continuous
-        view.addSubview(dim)
+        // Measured from its top edge, so the card can get shorter without the artwork in it moving.
+        card.layer.anchorPoint = CGPoint(x: 0.5, y: 0)
+        card.alpha = 0
         view.addSubview(card)
-        addChild(page)
-        page.view.backgroundColor = .clear
-        card.addSubview(page.view)
-        page.didMove(toParent: self)
-        if let place = CardPlace.named(source) {
+        add(page)
+        if let place {
             let cover = UIHostingController(rootView: Self.cover(of: place))
-            cover.view.backgroundColor = .clear
             cover.view.isUserInteractionEnabled = false
             cover.view.accessibilityElementsHidden = true
-            addChild(cover)
-            card.addSubview(cover.view)
-            cover.didMove(toParent: self)
+            add(cover)
             self.cover = cover
         }
 
@@ -83,8 +121,25 @@ final class CardController: UIViewController, UIGestureRecognizerDelegate {
         card.addGestureRecognizer(pan)
     }
 
+    private func add(_ child: UIHostingController<AnyView>) {
+        addChild(child)
+        child.ignoreSafeArea()
+        child.view.backgroundColor = .clear
+        // The card changes its height while it moves. What is inside must not be squeezed along with it.
+        child.view.autoresizingMask = []
+        card.addSubview(child.view)
+        child.didMove(toParent: self)
+    }
+
     private static func cover(of place: CardPlace) -> AnyView {
-        AnyView(place.cover().foregroundStyle(.white).tint(.white).frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea())
+        AnyView(
+            place.cover()
+                .environment(\.isCardCover, true)
+                .foregroundStyle(.white)
+                .tint(.white)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
+        )
     }
 
     override func viewDidLayoutSubviews() {
@@ -92,24 +147,20 @@ final class CardController: UIViewController, UIGestureRecognizerDelegate {
         dim.frame = view.bounds
         let whole = CGRect(origin: .zero, size: view.bounds.size)
         if page.view.frame != whole { page.view.frame = whole }
-        switch phase {
-        case .small:
-            placeSmall()
-            card.alpha = 0
-        case .open: placeOpen()
-        case .pulled, .closing: break
-        }
+        if phase == .open { placeOpen() }
+        openWhenReady()
     }
 
     override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
         // The player turns the screen while the card waits below it.
-        if view.bounds.height > view.bounds.width, state.top != view.safeAreaInsets.top { state.top = view.safeAreaInsets.top }
+        let top = view.window?.safeAreaInsets.top ?? view.safeAreaInsets.top
+        if view.bounds.height > view.bounds.width, state.top != top { state.top = top }
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-        if phase == .small { open() }
+        openWhenReady()
     }
 
     override func accessibilityPerformEscape() -> Bool {
@@ -119,51 +170,78 @@ final class CardController: UIViewController, UIGestureRecognizerDelegate {
 
     // Where the card is
 
-    private var center: CGPoint { CGPoint(x: view.bounds.midX, y: view.bounds.midY) }
+    private var anchor: CGPoint { CGPoint(x: view.bounds.midX, y: 0) }
+
+    /// Nil when the poster has left the screen, or when things should move less.
+    private func findSpot() -> Spot? {
+        guard !UIAccessibility.isReduceMotionEnabled, view.bounds.width > 1,
+              let place = CardPlace.named(source), let frame = place.frame(in: view) else { return nil }
+        return Spot(frame: frame, radius: place.radius, scale: frame.width / view.bounds.width)
+    }
+
+    private func setHeight(_ height: CGFloat) {
+        card.bounds = CGRect(x: 0, y: 0, width: view.bounds.width, height: height)
+    }
 
     private func placeOpen() {
-        card.bounds = CGRect(origin: .zero, size: view.bounds.size)
-        card.center = center
+        setHeight(view.bounds.height)
+        card.center = anchor
         card.transform = .identity
         card.layer.cornerRadius = Self.edgeRadius
         dim.alpha = 0.75
+        shadow?.cover(view.bounds)
     }
 
     /// Exactly over the poster. The page keeps its full size and is only scaled down, so nothing in it moves around.
-    private func placeSmall() {
+    private func placeSmall(_ spot: Spot?) {
         dim.alpha = 0
-        guard !UIAccessibility.isReduceMotionEnabled, let place = CardPlace.named(source), let frame = place.frame(in: view.bounds) else {
-            card.bounds = CGRect(origin: .zero, size: view.bounds.size)
-            card.center = center
+        guard let spot else {
+            card.center = CGPoint(x: anchor.x, y: view.bounds.height * 0.04)
             card.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
             card.alpha = 0
-            card.layer.cornerRadius = Self.edgeRadius
-            cover?.view.isHidden = true
             return
         }
-        let scale = frame.width / view.bounds.width
-        card.bounds = CGRect(x: 0, y: 0, width: view.bounds.width, height: frame.height / scale)
-        card.center = CGPoint(x: frame.midX, y: frame.midY)
-        card.transform = CGAffineTransform(scaleX: scale, y: scale)
-        card.alpha = 1
-        card.layer.cornerRadius = place.radius / scale
-        // Laid out at the size of the poster and enlarged with the card, so it is sharp and in place when it lands.
-        cover?.view.isHidden = false
-        cover?.view.bounds = CGRect(origin: .zero, size: frame.size)
-        cover?.view.transform = CGAffineTransform(scaleX: 1 / scale, y: 1 / scale)
-        cover?.view.center = CGPoint(x: card.bounds.midX, y: card.bounds.midY)
+        card.center = CGPoint(x: spot.frame.midX, y: spot.frame.minY)
+        card.transform = CGAffineTransform(scaleX: spot.scale, y: spot.scale)
+        card.layer.cornerRadius = spot.radius / spot.scale
+        shadow?.cover(spot.frame)
+    }
+
+    /// Laid out at the size of the poster and enlarged with the card, so it is sharp and in place when it lands.
+    private func fitCover(_ spot: Spot?) {
+        cover?.view.isHidden = spot == nil
+        guard let spot else { return }
+        cover?.view.bounds = CGRect(origin: .zero, size: spot.frame.size)
+        cover?.view.transform = CGAffineTransform(scaleX: 1 / spot.scale, y: 1 / spot.scale)
+        cover?.view.center = CGPoint(x: view.bounds.midX, y: spot.height / 2)
+        shadow?.resize(spot.frame.size)
     }
 
     // Opening and closing
 
-    private func open() {
+    private func openWhenReady() {
+        guard phase == .small, view.window != nil, view.bounds.width > 1 else { return }
         phase = .open
+        // Not in the middle of laying out the screen.
+        DispatchQueue.main.async { self.open() }
+    }
+
+    private func open() {
+        guard phase == .open else { return }
+        let spot = findSpot()
+        setHeight(spot?.height ?? view.bounds.height)
+        placeSmall(spot)
+        fitCover(spot)
+        card.alpha = 0
         findScroll()
-        UIView.animate(withDuration: 0.1) { self.card.alpha = 1 } completion: { _ in self.onCover() }
+        onStage(.growing)
+        UIView.animate(withDuration: spot == nil ? 0.25 : 0.1) { self.card.alpha = 1 } completion: { _ in
+            if self.phase != .closing { self.onStage(.covering) }
+        }
         UIView.animate(withDuration: 0.5, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
             self.placeOpen()
         }
-        UIView.animate(withDuration: 0.24, delay: 0.04, options: .allowUserInteraction) { self.cover?.view.alpha = 0 }
+        UIView.animate(withDuration: 0.2, delay: 0, options: .allowUserInteraction) { self.cover?.view.alpha = 0 }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
             if self?.phase == .open { self?.state.isOpen = true }
         }
@@ -172,19 +250,27 @@ final class CardController: UIViewController, UIGestureRecognizerDelegate {
     private func close() {
         guard phase == .open || phase == .pulled else { return }
         phase = .closing
-        view.isUserInteractionEnabled = false
+        page.view.isUserInteractionEnabled = false
         state.isOpen = false
+        let spot = findSpot()
         // My List or the progress may have changed since the card opened.
         if let place = CardPlace.named(source) { cover?.rootView = Self.cover(of: place) }
-        UIView.animate(withDuration: 0.2, delay: 0.04) { self.cover?.view.alpha = 1 }
-        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0, options: .beginFromCurrentState) {
-            self.placeSmall()
+        fitCover(spot)
+        shadow?.cover(card.frame)
+        onStage(.shrinking)
+        // First gets as short as the poster, then turns into it. The other way round, the page would show below the poster.
+        if let spot {
+            UIView.animate(withDuration: 0.24, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) { self.setHeight(spot.height) }
+            UIView.animate(withDuration: 0.18, delay: 0.1) { self.cover?.view.alpha = 1 }
+        }
+        UIView.animate(withDuration: 0.42, delay: 0, usingSpringWithDamping: 0.92, initialSpringVelocity: 0, options: .beginFromCurrentState) {
+            self.placeSmall(spot)
+            self.shadow?.alpha = spot == nil ? 0 : 1
         } completion: { _ in
-            self.onLand()
-            // Shows the real poster below, with its text and buttons.
-            UIView.animate(withDuration: 0.12) { self.card.alpha = 0 } completion: { _ in
-                self.dismiss(animated: false, completion: self.onClose)
-            }
+            // The real poster brings its own shadow. Two of them would be darker for a moment.
+            self.shadow?.isHidden = true
+            self.onStage(.landed)
+            UIView.animate(withDuration: 0.12) { self.card.alpha = 0 } completion: { _ in self.onStage(.gone) }
         }
     }
 
@@ -233,8 +319,8 @@ final class CardController: UIViewController, UIGestureRecognizerDelegate {
         // Pulling up only gives a little.
         let target = CGPoint(x: pullStart.x + moved.x, y: pullStart.y + (moved.y > 0 ? moved.y : moved.y * 0.15))
         let shift = CGPoint(
-            x: target.x - center.x - scale * (pullStart.x - center.x),
-            y: target.y - center.y - scale * (pullStart.y - center.y)
+            x: target.x - anchor.x - scale * (pullStart.x - anchor.x),
+            y: target.y - anchor.y - scale * (pullStart.y - anchor.y)
         )
         card.transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: shift.x, ty: shift.y)
         dim.alpha = 0.75 - 0.5 * min(1, down / (view.bounds.height * 0.5))
