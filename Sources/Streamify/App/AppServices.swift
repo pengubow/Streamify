@@ -75,19 +75,18 @@ final class AppServices: ObservableObject {
         return options
     }
 
-    /// Downloads go on by themselves while the app is away. They have to be handed over before it leaves.
+    /// Downloads go on while the app is away. That has to be arranged before it leaves.
     func willLeaveForeground() {
         let work = UIApplication.shared.beginBackgroundTask()
         Task {
-            // While the app is kept running, its own downloader goes on and is faster.
-            if !keepAlive.isRunning { await downloads.willLeaveForeground() }
+            await keepAlive.leave()
             await database.settle()
             UIApplication.shared.endBackgroundTask(work)
         }
     }
 
     func didReturnToForeground() {
-        Task { await downloads.didReturnToForeground() }
+        Task { await keepAlive.comeBack() }
     }
 
     /// Imports a 1.x library when there is one, then picks up unfinished downloads.

@@ -6,6 +6,7 @@ import UIKit
 struct StreamifyApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @Environment(\.scenePhase) private var phase
+    @State private var isInFront = false
 
     var body: some Scene {
         WindowGroup {
@@ -24,8 +25,14 @@ struct StreamifyApp: App {
         }
         .onChange(of: phase) { phase in
             switch phase {
-            case .inactive: delegate.services?.willLeaveForeground()
-            case .active: delegate.services?.didReturnToForeground()
+            case .inactive:
+                // Also comes on the way back, and when the app starts.
+                guard isInFront else { return }
+                isInFront = false
+                delegate.services?.willLeaveForeground()
+            case .active:
+                isInFront = true
+                delegate.services?.didReturnToForeground()
             default: break
             }
         }

@@ -30,6 +30,7 @@ public final class BackgroundFetcher: NSObject, BackgroundWorker, URLSessionDown
     private let lock = NSLock()
     private var session: URLSession!
     private var systemHandler: (() -> Void)?
+    private var reported = 0
     /// Finished parts that are still being written down.
     private let saving = DispatchGroup()
     private var onFinish: @Sendable (BackgroundPart, Bool) async -> Void = { _, _ in }
@@ -55,6 +56,8 @@ public final class BackgroundFetcher: NSObject, BackgroundWorker, URLSessionDown
     }
 
     public func start(_ parts: [BackgroundPart], url: URL) {
+        lock.withLock { reported = 0 }
+        CoreLog.write("iOS gets \(parts.count) parts")
         for part in parts {
             var request = URLRequest(url: url)
             request.setValue("bytes=\(part.start)-\(part.end - 1)", forHTTPHeaderField: "Range")
@@ -93,8 +96,15 @@ public final class BackgroundFetcher: NSObject, BackgroundWorker, URLSessionDown
     public func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         guard let part = part(downloadTask) else { return }
         // iOS deletes the file as soon as this returns, so it is copied over right here.
-        let isPartial = (downloadTask.response as? HTTPURLResponse)?.statusCode == 206
-        let isCopied = isPartial && (try? copy(location, into: part)) != nil
+        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
+        var isCopied = false
+        do {
+            guard status == 206 else { throw TransferError.http(status, retryAfter: nil) }
+            try copy(location, into: part)
+            isCopied = true
+        } catch {
+            report("could not be used: \(error)")
+        }
         finished(part, isOnDisk: isCopied)
     }
 
@@ -112,8 +122,18 @@ public final class BackgroundFetcher: NSObject, BackgroundWorker, URLSessionDown
     }
 
     public func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard error != nil, let part = part(task) else { return }
+        guard let error = error as NSError?, let part = part(task) else { return }
+        if error.code != NSURLErrorCancelled { report("failed: \(error.domain) \(error.code)") }
         finished(part, isOnDisk: false)
+    }
+
+    /// There can be hundreds of parts, and the first few tell enough.
+    private func report(_ problem: String) {
+        let isWorthIt = lock.withLock { () -> Bool in
+            reported += 1
+            return reported <= 5
+        }
+        if isWorthIt { CoreLog.write("iOS download part \(problem)") }
     }
 
     public func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
