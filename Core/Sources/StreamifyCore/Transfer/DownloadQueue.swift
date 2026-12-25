@@ -26,6 +26,8 @@ public actor DownloadQueue {
     private let background: BackgroundWorker?
     private var jobs: [String: Job] = [:]
     private var starting = Set<String>()
+    /// Only kept in memory, because they contain the debrid key. After a restart Torrentio is asked for a new one.
+    private var links: [String: String] = [:]
     private var isOnline = true
     private var activity: [String: DownloadActivity] = [:]
     private var listeners: [UUID: AsyncStream<[String: DownloadActivity]>.Continuation] = [:]
@@ -56,10 +58,11 @@ public actor DownloadQueue {
         guard let title = try await database.title(ref.titleId) else { return nil }
         let id = UUID().uuidString
         let download = Download(
-            id: id, ref: ref, url: stream.url, stream: stream.identity, resolution: stream.resolution, isHDR: stream.isHDR,
+            id: id, ref: ref, url: stream.identity.infoHash == nil ? stream.url : nil, stream: stream.identity, resolution: stream.resolution, isHDR: stream.isHDR,
             path: DownloadPath.make(folder: title.folder, ref: ref, quality: stream.quality, id: id, link: stream.identity.fileName.map { "file:///" + ($0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "") })
         )
         let added = try await database.enqueue(download)
+        if added.id == id { links[id] = stream.url }
         await fill()
         return added
     }
@@ -87,6 +90,7 @@ public actor DownloadQueue {
     public func cancel(_ id: String) async throws {
         let download = try await database.download(id)
         try await database.removeDownload(id)
+        links[id] = nil
         await background?.cancel(downloadId: id)
         await end(id)
         if let download { try? FileManager.default.removeItem(at: partURL(download)) }
@@ -209,7 +213,9 @@ public actor DownloadQueue {
                 checkpoint = .init(size: size, pieces: pieces, validator: download.validator)
             }
             let part = partURL(download)
-            let transfer = try await Transfer.open(link(download), to: part, checkpoint: checkpoint, options: makeOptions())
+            var source = download
+            source.url = download.url ?? links[id]
+            let transfer = try await Transfer.open(link(source), to: part, checkpoint: checkpoint, options: makeOptions())
             opened = transfer
             jobs[id]?.transfer = transfer
             try Task.checkCancellation()
@@ -226,6 +232,7 @@ public actor DownloadQueue {
             let final = content.appendingPathComponent(download.path)
             try? FileManager.default.removeItem(at: final)
             try FileManager.default.moveItem(at: part, to: final)
+            links[id] = nil
             _ = try await database.finishDownload(id, size: transfer.size)
         } catch {
             watcher?.cancel()

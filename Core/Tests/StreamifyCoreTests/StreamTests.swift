@@ -142,6 +142,31 @@ func torrentioReply(_ base: String) -> [String: Any] {
         #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent(file.path).path))
     }
 
+    /// Links aren't saved, so a download that goes on after a restart has to find its file again.
+    @Test func goesOnAfterARestartWithoutItsLink() async throws {
+        let server = try TestServer(size: 16 << 20)
+        defer { server.stop() }
+        server.change { $0.bytesPerSecond = 2 << 20 }
+        let world = try await makeWorld(server)
+        let stream = try #require(try await world.finder.options(for: ref).first(where: \.isReady))
+        let id = try #require(try await world.queue.add(stream, for: ref)?.id)
+        #expect(try await waitFor { try await world.queue.transfer(for: ref)?.status.receivedBytes ?? 0 > 4 << 20 })
+        try await world.queue.pause(id)
+        #expect(try await world.database.download(id)?.url == nil)
+
+        server.change { $0.bytesPerSecond = 20 << 20 }
+        let finder = world.finder
+        let restarted = DownloadQueue(
+            database: world.database, content: folder, link: { finder.link(for: $0.stream, ref: $0.ref, first: $0.url) }
+        )
+        try await restarted.start()
+        try await restarted.resume(id)
+        #expect(try await waitFor { try await !world.database.files(for: ref).isEmpty })
+        let file = try #require(try await world.database.files(for: ref).first)
+        #expect(try Data(contentsOf: folder.appendingPathComponent(file.path)) == server.body)
+        #expect(server.sentBytes < server.body.count + (4 << 20))
+    }
+
     @Test func pauseResumeAndCancel() async throws {
         let server = try TestServer(size: 24 << 20)
         defer { server.stop() }

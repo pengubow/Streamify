@@ -141,6 +141,10 @@ enum Schema {
                 t.column("value", .text).notNull()
             }
         }
+        // The library can be copied by its owner, and these links contain the debrid key.
+        migrator.registerMigration("v2.0 links") { db in
+            try db.execute(sql: #"UPDATE download SET url = NULL WHERE stream LIKE '%"infoHash"%'"#)
+        }
         return migrator
     }
 }

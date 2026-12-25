@@ -28,6 +28,7 @@ let package = Package(
             name: "StreamifyCoreTests",
             dependencies: [
                 "StreamifyCore",
+                .product(name: "GRDB", package: "GRDB.swift"),
                 .target(name: "CLinux", condition: .when(platforms: [.linux])),
                 .target(name: "CMPV", condition: .when(platforms: [.linux]))
             ]
