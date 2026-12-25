@@ -35,8 +35,6 @@ Videos are fetched over several connections at once, both for streaming and for 
 ./scripts/xtool-install.sh        # builds and installs over USB
 ```
 
-These make optimized builds. For a quicker one while working on the code, add `--configuration debug` to the first.
-
 This app was made to be built with xtool, of course you can generate an xcodeproj to make it build with Xcode as well (check out build workflow).
 
 The script downloads the MPVKit files with curl first. On WSL, SwiftPM crashes when it does that itself:
