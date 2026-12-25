@@ -8,6 +8,14 @@ enum HDRText {
     static func matches(_ text: String) -> Bool {
         pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
+
+    private static let dolbyVision = try! NSRegularExpression(
+        pattern: #"(^|[^A-Za-z0-9])(DV|DOVI|Dolby[\s.]+Vision)([^A-Za-z0-9]|$)"#, options: .caseInsensitive
+    )
+
+    static func isDolbyVision(_ text: String) -> Bool {
+        dolbyVision.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
 }
 
 enum StreamLink {

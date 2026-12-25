@@ -90,6 +90,14 @@ extension AppDatabase {
         }
     }
 
+    /// Marks a waiting download as running. Returns false when it was paused or removed meanwhile.
+    func startDownload(_ id: String) async throws -> Bool {
+        try await writer.write { db in
+            try db.execute(sql: "UPDATE download SET state = 'running', error = NULL WHERE id = ? AND state = 'queued'", arguments: [id])
+            return db.changesCount == 1
+        }
+    }
+
     /// Called at launch: nothing can still be running from last time.
     public func requeueInterruptedDownloads() async throws {
         try await writer.write { db in
