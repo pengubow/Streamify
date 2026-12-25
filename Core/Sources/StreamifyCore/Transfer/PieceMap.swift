@@ -76,22 +76,24 @@ struct PieceMap {
     mutating func record(_ range: Range<Int64>) {
         for piece in pieces(in: range) where states[piece] != .done {
             if range.upperBound >= end(of: piece) {
-                states[piece] = .done
-                filled[piece] = nil
-                doneBytes += length(of: piece)
+                finish(piece)
             } else {
                 filled[piece] = range.upperBound - start(of: piece)
             }
         }
     }
 
+    private mutating func finish(_ piece: Int) {
+        states[piece] = .done
+        filled[piece] = nil
+        doneBytes += length(of: piece)
+    }
+
     /// Adds pieces that someone else has finished.
     mutating func merge(_ bitmap: Data) {
         let other = PieceMap(size: size, bitmap: bitmap)
         for piece in states.indices where other.states[piece] == .done && states[piece] != .done {
-            states[piece] = .done
-            filled[piece] = nil
-            doneBytes += length(of: piece)
+            finish(piece)
         }
     }
 

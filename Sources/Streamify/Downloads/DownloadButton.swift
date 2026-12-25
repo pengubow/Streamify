@@ -15,7 +15,7 @@ struct DownloadButton: View {
         let versions = downloads.versions(of: ref), isLooking = downloads.looking.contains(ref.key)
         if versions.isEmpty {
             Button(action: start) {
-                face { if isLooking { ProgressView().tint(.white) } else { DownloadIcon(name: "arrow.down.to.line") } }
+                DownloadFace(hasGlass: hasGlass) { if isLooking { ProgressView().tint(.white) } else { DownloadIcon(name: "arrow.down.to.line") } }
             }
             .buttonStyle(PressStyle())
             .disabled(isLooking)
@@ -23,23 +23,16 @@ struct DownloadButton: View {
         } else {
             Menu {
                 ForEach(versions) { version in
-                    Section(version.label) { VersionActions(version: version) }
+                    Section(version.video.label) { VersionActions(version: version) }
                 }
                 Section {
                     Button { router.download(ref, name: name) } label: { Label("Download another version", systemImage: "plus") }
                 }
             } label: {
-                face { VersionState(versions: versions) }
+                DownloadFace(hasGlass: hasGlass) { VersionState(versions: versions) }
             }
             .accessibilityLabel("Downloads")
         }
-    }
-
-    @ViewBuilder
-    private func face(@ViewBuilder _ content: () -> some View) -> some View {
-        let size: CGFloat = hasGlass ? 50 : 44
-        let inside = content().foregroundStyle(.white).frame(width: size, height: size).contentShape(Circle())
-        if hasGlass { inside.glass(in: Circle()) } else { inside }
     }
 }
 
@@ -51,17 +44,24 @@ struct VersionDownloadButton: View {
 
     var body: some View {
         if let version = downloads.version(option, of: ref) {
-            Menu { VersionActions(version: version) } label: { face { VersionState(versions: [version]) } }
+            Menu { VersionActions(version: version) } label: { DownloadFace { VersionState(versions: [version]) } }
                 .accessibilityLabel("Download of this version")
         } else {
-            Button { downloads.start(ref, stream: option) } label: { face { DownloadIcon(name: "arrow.down.to.line") } }
+            Button { downloads.start(ref, stream: option) } label: { DownloadFace { DownloadIcon(name: "arrow.down.to.line") } }
                 .buttonStyle(PressStyle())
                 .accessibilityLabel("Download this version")
         }
     }
+}
 
-    private func face(@ViewBuilder _ content: () -> some View) -> some View {
-        content().foregroundStyle(.white).frame(width: 44, height: 44).contentShape(Circle())
+private struct DownloadFace<Content: View>: View {
+    var hasGlass = false
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let size: CGFloat = hasGlass ? 50 : 44
+        let inside = content.foregroundStyle(.white).frame(width: size, height: size).contentShape(Circle())
+        if hasGlass { inside.glass(in: Circle()) } else { inside }
     }
 }
 
@@ -116,7 +116,7 @@ private struct Ring: View {
     @ObservedObject var live: LiveDownloads
 
     var body: some View {
-        let value = live.activity[download.id].map { Double($0.receivedBytes) / Double(max($0.totalBytes, 1)) } ?? download.fraction
+        let value = live.fraction(of: download)
         ZStack {
             Circle().stroke(.white.opacity(0.22), lineWidth: 2.5)
             Circle().trim(from: 0, to: value).stroke(.white, style: StrokeStyle(lineWidth: 2.5, lineCap: .round)).rotationEffect(.degrees(-90))

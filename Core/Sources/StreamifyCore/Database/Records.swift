@@ -158,7 +158,7 @@ public struct Progress: Record, Identifiable, Hashable {
     }
 }
 
-public struct MediaFile: Record, Identifiable, Hashable {
+public struct MediaFile: Record, Identifiable, Hashable, VideoVersion {
     public enum Kind: String, Codable, Sendable {
         case video, audio, subtitle
     }
@@ -224,7 +224,7 @@ public struct MediaFile: Record, Identifiable, Hashable {
     }
 }
 
-public struct Download: Record, Identifiable, Hashable {
+public struct Download: Record, Identifiable, Hashable, VideoVersion {
     public enum State: String, Codable, Sendable {
         case queued, running, paused, failed
     }
@@ -254,6 +254,7 @@ public struct Download: Record, Identifiable, Hashable {
     public var queuedAt: Date
 
     public var ref: MediaRef { MediaRef(titleId: titleId, season: season, episode: episode) }
+    public var quality: String? { stream.quality }
     public var range: String? {
         VideoRange.name(isHDR: isHDR, isDolbyVision: isDolbyVision ?? HDRText.isDolbyVision(stream.fileName ?? ""))
     }

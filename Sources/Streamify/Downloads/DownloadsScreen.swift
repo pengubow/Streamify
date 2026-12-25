@@ -59,7 +59,7 @@ private struct Row<Details: View, Actions: View>: View {
     let ref: MediaRef
     /// Of the download or its file. There can be several of the same movie or episode.
     let id: String
-    let version: String
+    let version: any VideoVersion
     let canPlay: Bool
     @ViewBuilder let details: Details
     @ViewBuilder let actions: Actions
@@ -84,7 +84,7 @@ private struct Row<Details: View, Actions: View>: View {
                         if let label = ref.episodeLabel {
                             Text(episode.map { $0.name.isEmpty ? label : "\(label) · \($0.name)" } ?? label).lineLimit(1).foregroundStyle(Color.dim)
                         }
-                        Text(version).lineLimit(1).foregroundStyle(Color.dim)
+                        BadgeText(version).lineLimit(1).foregroundStyle(Color.dim).padding(.vertical, 1)
                         details
                     }
                     .font(.system(size: 14))
@@ -111,8 +111,8 @@ private struct WaitingRow: View {
 
     var body: some View {
         let download = item.download, activity = live.activity[item.id]
-        let fraction = activity.map { Double($0.receivedBytes) / Double(max($0.totalBytes, 1)) } ?? download.fraction
-        Row(title: item.title, episode: item.episode, ref: download.ref, id: download.id, version: download.label, canPlay: download.state == .running) {
+        let fraction = live.fraction(of: download)
+        Row(title: item.title, episode: item.episode, ref: download.ref, id: download.id, version: download, canPlay: download.state == .running) {
             Text(status(activity, fraction)).lineLimit(1).monospacedDigit().foregroundStyle(download.state == .failed ? Color.progress : .dim)
             ProgressLine(value: fraction, color: .white).padding(.top, 6)
         } actions: {
@@ -137,7 +137,7 @@ private struct FinishedRow: View {
     let item: FinishedItem
 
     var body: some View {
-        Row(title: item.title, episode: item.episode, ref: item.file.ref, id: item.file.id, version: item.file.label, canPlay: true) {
+        Row(title: item.title, episode: item.episode, ref: item.file.ref, id: item.file.id, version: item.file, canPlay: true) {
         } actions: {
             VersionActions(version: .done(item.file))
         }

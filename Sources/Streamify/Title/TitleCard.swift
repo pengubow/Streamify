@@ -140,7 +140,12 @@ private struct TitlePage: View {
                 router.picking = VersionRequest(ref: target, name: "Versions", current: model.stream) { model.pick($0) }
             } label: {
                 HStack(spacing: 6) {
-                    Text(model.stream.map(\.label) ?? "Choose a version")
+                    if let stream = model.stream {
+                        BadgeText(stream)
+                        if let size = stream.size { Text(Format.size(size)) }
+                    } else {
+                        Text("Choose a version")
+                    }
                     Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold))
                 }
                 .font(.system(size: 14, weight: .medium)).padding(.horizontal, 16).frame(height: 40).contentShape(Capsule()).glass()

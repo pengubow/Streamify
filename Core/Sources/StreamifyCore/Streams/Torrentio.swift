@@ -8,7 +8,7 @@ public struct OnlineSubtitle: Hashable, Sendable {
     public let language: String
 }
 
-public struct StreamOption: Hashable, Sendable, Identifiable {
+public struct StreamOption: Hashable, Sendable, Identifiable, VideoVersion {
     public let url: String
     public let identity: StreamIdentity
     /// Like `1080p`, or nil when the release doesn't say.

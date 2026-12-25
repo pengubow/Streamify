@@ -6,6 +6,8 @@ import StreamifyCore
 @MainActor
 final class LiveDownloads: ObservableObject {
     @Published fileprivate(set) var activity: [String: DownloadActivity] = [:]
+
+    func fraction(of download: Download) -> Double { activity[download.id]?.fraction ?? download.fraction }
 }
 
 /// What the app is downloading and has downloaded.
@@ -17,7 +19,7 @@ final class DownloadsModel: ObservableObject {
         case done(MediaFile)
 
         var id: String { switch self { case .waiting(let download): return download.id; case .done(let file): return "file/\(file.id)" } }
-        var label: String { switch self { case .waiting(let download): return download.label; case .done(let file): return file.label } }
+        var video: any VideoVersion { switch self { case .waiting(let download): return download; case .done(let file): return file } }
         var stream: StreamIdentity? { switch self { case .waiting(let download): return download.stream; case .done(let file): return file.stream } }
     }
 

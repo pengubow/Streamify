@@ -27,7 +27,7 @@ struct VersionPicker: View {
             } else if options.isEmpty {
                 ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.top, 80)
             } else {
-                VersionGroups(options: options, ref: request.ref, current: request.current?.url, inset: Metrics.edge, isRangeLast: true, isForDownload: request.isForDownload) { option in
+                VersionGroups(options: options, ref: request.ref, current: request.current?.url, inset: Metrics.edge, isForDownload: request.isForDownload) { option in
                     request.onPick(option)
                     dismiss()
                 }
@@ -53,8 +53,6 @@ struct VersionGroups: View {
     let ref: MediaRef
     let current: String?
     let inset: CGFloat
-    /// Puts HDR or Dolby Vision at the end of the line, and not after the size.
-    var isRangeLast = false
     var isForDownload = false
     let onPick: (StreamOption) -> Void
     @State private var open: Set<String>?
@@ -70,7 +68,7 @@ struct VersionGroups: View {
                 withAnimation(.easeInOut(duration: 0.25)) { open = isOpen ? opened.subtracting([group.name]) : opened.union([group.name]) }
             } label: {
                 HStack(spacing: 10) {
-                    Text(group.name).font(.system(size: 18, weight: .bold))
+                    BadgeText(group.name, Set(group.options.compactMap(\.range)).sorted()).font(.system(size: 18, weight: .bold))
                     Spacer()
                     Text("\(group.options.count)").font(.system(size: 15)).monospacedDigit().foregroundStyle(Color.dim)
                     Image(systemName: "chevron.down").font(.system(size: 13, weight: .bold)).rotationEffect(.degrees(isOpen ? 180 : 0))
@@ -89,7 +87,7 @@ struct VersionGroups: View {
 
     private func row(_ option: StreamOption) -> some View {
         HStack(spacing: 4) {
-            VersionRow(option: option, ref: ref, isCurrent: option.url == current, isRangeLast: isRangeLast, isForDownload: isForDownload) { onPick(option) }
+            VersionRow(option: option, ref: ref, isCurrent: option.url == current, isForDownload: isForDownload) { onPick(option) }
             VersionDownloadButton(option: option, ref: ref)
         }
         .padding(.leading, inset)
@@ -102,7 +100,6 @@ private struct VersionRow: View {
     let option: StreamOption
     let ref: MediaRef
     let isCurrent: Bool
-    let isRangeLast: Bool
     let isForDownload: Bool
     let onPick: () -> Void
     @EnvironmentObject private var downloads: DownloadsModel
@@ -122,39 +119,16 @@ private struct VersionRow: View {
     }
 
     private var text: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(option.details(isRangeLast: isRangeLast)).font(.system(size: 16, weight: isCurrent ? .bold : .medium)).foregroundStyle(.white)
-                Text(option.releaseName).font(.system(size: 13)).foregroundStyle(Color.dim).lineLimit(2)
-            }
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // Not a check mark, because that means downloaded here.
-            if isCurrent { Image(systemName: "play.fill").font(.system(size: 13)).foregroundStyle(.white) }
-        }
-        .padding(.vertical, 9)
-        .contentShape(Rectangle())
+        // Not marked with a check mark, because that means downloaded here.
+        PickLabel(title: BadgeText(option.details, option.range), details: option.releaseName, mark: "play.fill", isOn: isCurrent)
     }
 }
 
 extension StreamOption {
-    /// Like `2160p Dolby Vision · 18.4 GB`.
-    var label: String { [Format.version(quality, range), size.map(Format.size)].compactMap { $0 }.joined(separator: " · ") }
-
-    /// The same without the quality, for a list that is already sorted by it.
-    func details(isRangeLast: Bool) -> String {
+    /// Size, languages and whether it is ready. The rest is in the heading or in the box.
+    var details: String {
         // English is only a guess when nothing is mentioned, so it isn't shown alone.
         let spoken = languages == ["en"] ? nil : languages.prefix(3).map(Format.language).joined(separator: ", ")
-        var parts = [size.map(Format.size) ?? "Unknown size", spoken, isReady ? nil : "Not cached"]
-        parts.insert(range, at: isRangeLast ? parts.count : 1)
-        return parts.compactMap { $0 }.joined(separator: " · ")
+        return [size.map(Format.size) ?? "Unknown size", spoken, isReady ? nil : "Not cached"].compactMap { $0 }.joined(separator: " · ")
     }
-}
-
-extension Download {
-    var label: String { Format.version(stream.quality, range) }
-}
-
-extension MediaFile {
-    var label: String { Format.version(quality, range) }
 }

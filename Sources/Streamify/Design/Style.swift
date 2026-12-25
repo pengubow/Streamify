@@ -74,7 +74,7 @@ struct PillButton: View {
     }
 }
 
-private struct PillFill: ViewModifier {
+struct PillFill: ViewModifier {
     let isSolid: Bool
 
     func body(content: Content) -> some View {
@@ -213,10 +213,12 @@ extension View {
 }
 
 struct BarBlur: View {
+    var tint = Color.black.opacity(0.35)
+
     var body: some View {
         Rectangle()
             .fill(.ultraThinMaterial)
-            .overlay(Color.black.opacity(0.35))
+            .overlay(tint)
             .overlay(alignment: .bottom) { Color.white.opacity(0.08).frame(height: 1) }
             .ignoresSafeArea(edges: .top)
     }

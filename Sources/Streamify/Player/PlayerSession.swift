@@ -42,8 +42,8 @@ final class PlayerSession: ObservableObject {
     /// The downloaded versions, and which of them is playing.
     @Published private(set) var files: [MediaFile] = []
     @Published private(set) var file: MediaFile?
-    /// What the release says about itself.
-    @Published private var promised: (quality: String?, range: String?) = (nil, nil)
+    /// The stream, download or file that is opened. Says what the picture should be like.
+    @Published private var promised: (any VideoVersion)?
     /// Like `1080p`, measured from the picture itself.
     @Published private var measuredQuality: String?
     @Published private var measuredRange: String?
@@ -51,11 +51,13 @@ final class PlayerSession: ObservableObject {
     @Published private(set) var offer: Offer?
 
     /// What the release promises until the picture is there, and then what it really is.
-    var quality: String? { measuredQuality ?? promised.quality }
+    var quality: String? { measuredQuality ?? promised?.quality }
     /// `HDR` or `Dolby Vision`. While the picture is HDR, this says the same as the list of versions.
     var range: String? {
-        guard measuredQuality != nil else { return promised.range }
-        return measuredRange == nil ? nil : promised.range ?? measuredRange
+        guard measuredQuality != nil else { return promised?.range }
+        // Files from before 2.0.2 don't know if they are Dolby Vision.
+        guard measuredRange != nil, file == nil || file?.isDolbyVision != nil else { return measuredRange }
+        return promised?.range ?? measuredRange
     }
     var isQualityConfirmed: Bool { measuredQuality != nil }
 
@@ -158,30 +160,30 @@ final class PlayerSession: ObservableObject {
         files = try await services.database.files(for: ref).filter {
             $0.kind == .video && FileManager.default.fileExists(atPath: services.content.appendingPathComponent($0.path).path)
         }
-        file = nil
-        if chosen == nil {
-            // A download that was finished after it was picked has a file with the same ID.
-            var pick = files.first { $0.id == saved }
-            var running = pick == nil && saved != nil ? try await services.downloads.running(for: ref, id: saved) : nil
-            if pick == nil, running == nil { pick = MediaFile.best(of: files, last: try await services.database.progress(for: ref)?.stream) }
-            if let pick {
-                file = pick
-                stream = nil
-                identity = pick.stream
-                // Files from before 2.0.2 don't know if they are Dolby Vision, so that is measured.
-                promised = (pick.quality, pick.isDolbyVision == nil ? nil : pick.range)
-                address = services.content.appendingPathComponent(pick.path).path
-                return
-            }
-            if running == nil { running = try await services.downloads.running(for: ref) }
-            if let running {
-                stream = nil
-                identity = running.download.stream
-                promised = (running.download.stream.quality, running.download.range)
-                transfer = running.transfer
-                address = PlayerStream.register(running.transfer)
-                return
-            }
+        // A download that was finished after it was picked has a file with the same ID. And a stream that was
+        // downloaded before is played from the phone.
+        var pick = files.first { file in file.id == saved || chosen.map { file.stream?.isSameFile(as: $0.identity) == true } == true }
+        var running: (download: Download, transfer: Transfer)?
+        if chosen == nil, pick == nil {
+            if let saved { running = try await services.downloads.running(for: ref, id: saved) }
+            if running == nil { pick = MediaFile.best(of: files, last: try await services.database.progress(for: ref)?.stream) }
+            if running == nil, pick == nil { running = try await services.downloads.running(for: ref) }
+        }
+        file = pick
+        if let pick {
+            stream = nil
+            identity = pick.stream
+            promised = pick
+            address = services.content.appendingPathComponent(pick.path).path
+            return
+        }
+        if let running {
+            stream = nil
+            identity = running.download.stream
+            promised = running.download
+            transfer = running.transfer
+            address = PlayerStream.register(running.transfer)
+            return
         }
         let opened = try await services.streams.open(ref, chosen: chosen, preferredQuality: settings.quality, cache: services.streamCache, options: services.streamOptions)
         guard !Task.isCancelled, !isClosed else {
@@ -189,7 +191,7 @@ final class PlayerSession: ObservableObject {
             throw CancellationError()
         }
         stream = opened.stream
-        promised = (opened.stream.quality, opened.stream.range)
+        promised = opened.stream
         identity = opened.stream.identity
         transfer = opened.transfer
         ownsTransfer = true
@@ -346,7 +348,7 @@ final class PlayerSession: ObservableObject {
         failedStreams = []
         options = []
         stream = nil
-        promised = (nil, nil)
+        promised = nil
         timing = nil
         clock.position = 0
         clock.duration = 0
@@ -355,12 +357,12 @@ final class PlayerSession: ObservableObject {
     }
 
     func choose(_ option: StreamOption) {
-        guard option.url != stream?.url else { return }
+        guard option.url != stream?.url, file?.stream?.isSameFile(as: option.identity) != true else { return }
         let position = clock.position
         save()
         // Shown right away. Opening it takes a moment.
         stream = option
-        promised = (option.quality, option.range)
+        promised = option
         file = nil
         open(ref, chosen: option, at: position)
     }
@@ -370,7 +372,7 @@ final class PlayerSession: ObservableObject {
         let position = clock.position
         save()
         stream = nil
-        promised = (file.quality, file.range)
+        promised = file
         self.file = file
         open(ref, saved: file.id, at: position)
     }

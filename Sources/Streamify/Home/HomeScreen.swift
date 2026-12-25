@@ -228,11 +228,7 @@ private struct GrayBar: View {
     let tint: UIColor?
 
     var body: some View {
-        Rectangle()
-            .fill(.ultraThinMaterial)
-            .overlay(color.opacity(0.58))
-            .overlay(alignment: .bottom) { Color.white.opacity(0.08).frame(height: 1) }
-            .ignoresSafeArea(edges: .top)
+        BarBlur(tint: color.opacity(0.58))
     }
 
     private var color: Color {

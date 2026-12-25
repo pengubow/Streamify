@@ -18,6 +18,14 @@ enum HDRText {
     }
 }
 
+/// A stream, a download or a file, as far as the picture goes.
+public protocol VideoVersion: Sendable {
+    /// Like `1080p`, or nil when it isn't known.
+    var quality: String? { get }
+    /// `HDR` or `Dolby Vision`, or nil for a normal picture.
+    var range: String? { get }
+}
+
 public enum VideoRange {
     /// The one name for it everywhere in the app, or nil for a normal picture.
     public static func name(isHDR: Bool, isDolbyVision: Bool) -> String? { isDolbyVision ? "Dolby Vision" : isHDR ? "HDR" : nil }

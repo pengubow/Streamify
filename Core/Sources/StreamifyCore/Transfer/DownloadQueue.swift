@@ -6,6 +6,8 @@ public struct DownloadActivity: Equatable, Sendable {
     public var bytesPerSecond: Double
     public var connections: Int
 
+    public var fraction: Double { min(Double(receivedBytes) / Double(max(totalBytes, 1)), 1) }
+
     public var secondsLeft: Double? {
         guard bytesPerSecond > 1000 else { return nil }
         return Double(totalBytes - receivedBytes) / bytesPerSecond
@@ -185,9 +187,7 @@ public actor DownloadQueue {
             .sorted { ($0.download.state == .running ? 0 : 1, $0.download.queuedAt) < ($1.download.state == .running ? 0 : 1, $1.download.queuedAt) }
         // One that was just finished can still be in the list for a moment.
         let finished = finishedInBatch.subtracting(waiting.map(\.id)).count, failed = failedInBatch.subtracting(waiting.map(\.id)).count
-        let parts = waiting.map { item in
-            activity[item.id].map { Double($0.receivedBytes) / Double(max($0.totalBytes, 1)) } ?? item.download.fraction
-        }
+        let parts = waiting.map { activity[$0.id]?.fraction ?? $0.download.fraction }
         let count = finished + failed + waiting.count
         return QueueProgress(
             finished: finished, failed: failed, waiting: waiting,

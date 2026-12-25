@@ -200,7 +200,7 @@ struct PlayerScreen: View {
                         .padding(.horizontal, 20)
                         .frame(height: 46)
                         .contentShape(Capsule())
-                        .modifier(OfferFill(isSolid: offer.kind == .nextEpisode))
+                        .modifier(PillFill(isSolid: offer.kind == .nextEpisode))
                     }
                     .buttonStyle(PressStyle())
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
@@ -334,20 +334,10 @@ private struct PanelButton: View {
             HStack(spacing: 8) {
                 Image(systemName: "slider.horizontal.3").font(.system(size: 18, weight: .semibold))
                 if let quality {
-                    HStack(spacing: 6) {
-                        Text(quality).font(.system(size: 15, weight: .semibold)).monospacedDigit().rollsDigits()
-                        if let range {
-                            Text(range)
-                                .font(.system(size: 11, weight: .heavy))
-                                .foregroundStyle(.black)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(.white, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                .transition(.scale(scale: 0.5).combined(with: .opacity))
-                        }
-                    }
-                    .opacity(isConfirmed ? 1 : 0.6)
-                    .transition(.opacity)
+                    BadgeText(quality, range)
+                        .font(.system(size: 15, weight: .semibold)).monospacedDigit().rollsDigits()
+                        .opacity(isConfirmed ? 1 : 0.6)
+                        .transition(.opacity)
                 }
             }
             .fixedSize()
@@ -363,13 +353,6 @@ private struct PanelButton: View {
         .buttonStyle(PressStyle())
         .accessibilityLabel("Audio, subtitles and quality")
         .accessibilityValue([quality, range].compactMap { $0 }.joined(separator: ", "))
-    }
-}
-
-private struct OfferFill: ViewModifier {
-    let isSolid: Bool
-    func body(content: Content) -> some View {
-        if isSolid { content.background(.white, in: Capsule()) } else { content.glass() }
     }
 }
 
@@ -459,13 +442,17 @@ private struct PlayerPanel: View {
                 LazyVStack(spacing: 0) {
                     switch tab {
                     case .audio:
-                        ForEach(session.audio) { track in row(track.name, track.details, isOn: track.isSelected) { session.select(audio: track) } }
+                        ForEach(session.audio) { track in
+                            row(PickLabel(title: BadgeText(track.name), details: track.details, isOn: track.isSelected)) { session.select(audio: track) }
+                        }
                     case .subtitles:
-                        row("Off", isOn: !session.subtitles.contains(where: \.isSelected)) { session.select(subtitle: nil) }
-                        ForEach(session.subtitles) { track in row(track.name, track.details, isOn: track.isSelected) { session.select(subtitle: track) } }
+                        row(PickLabel(title: BadgeText("Off"), isOn: !session.subtitles.contains(where: \.isSelected))) { session.select(subtitle: nil) }
+                        ForEach(session.subtitles) { track in
+                            row(PickLabel(title: BadgeText(track.name), details: track.details, isOn: track.isSelected)) { session.select(subtitle: track) }
+                        }
                     case .quality:
                         ForEach(session.files) { file in
-                            row(file.label, "Downloaded", isOn: file.id == session.file?.id) {
+                            row(PickLabel(title: BadgeText(file), details: "Downloaded", mark: "play.fill", isOn: file.id == session.file?.id)) {
                                 onPick()
                                 session.choose(file)
                             }
@@ -484,26 +471,14 @@ private struct PlayerPanel: View {
         .glass(in: RoundedRectangle(cornerRadius: 28, style: .continuous), darkness: 0.68)
     }
 
-    private func row(_ name: String, _ details: String = "", isOn: Bool, action: @escaping () -> Void) -> some View {
+    private func row(_ label: PickLabel, action: @escaping () -> Void) -> some View {
         Button {
             Haptic.tap()
             action()
         } label: {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(name).font(.system(size: 16, weight: .medium))
-                    if !details.isEmpty { Text(details).font(.system(size: 13)).foregroundStyle(.white.opacity(0.7)).lineLimit(2) }
-                }
-                Spacer(minLength: 0)
-                if isOn { Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)) }
-            }
-            .multilineTextAlignment(.leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .frame(minHeight: 46)
-            .contentShape(Rectangle())
+            label.padding(.horizontal, 10)
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(isOn ? .isSelected : [])
+        .accessibilityAddTraits(label.isOn ? .isSelected : [])
     }
 }

@@ -232,10 +232,6 @@ extension AppDatabase {
         observe { try MediaFile.filter(Column("titleId") == titleId).order(Column("addedAt").desc).fetchAll($0) }
     }
 
-    public func observeDownloads() -> AsyncThrowingStream<[DownloadItem], Error> {
-        observe { try Queries.downloads($0) }
-    }
-
     func observe<Value: Equatable & Sendable>(_ fetch: @escaping @Sendable (Database) throws -> Value) -> AsyncThrowingStream<Value, Error> {
         let values = ValueObservation.tracking(fetch).removeDuplicates().values(in: writer)
         return AsyncThrowingStream { continuation in
