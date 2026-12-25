@@ -46,3 +46,7 @@ FoundationNetworking/EasyHandle.swift: Fatal error:
 
 - `Sources/Streamify` has the app, sorted by screen.
 - `Core` has everything without a screen: the database, TMDB, Torrentio and the downloader. Its tests also run on Linux with `./scripts/test-core.sh`.
+
+## Licence
+
+Streamify is licensed under the [GPL-3.0](LICENSE), the same as the MPVKit fork it uses.
