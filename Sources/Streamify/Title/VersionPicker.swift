@@ -25,7 +25,7 @@ struct VersionPicker: View {
             } else if options.isEmpty {
                 ProgressView().tint(.white).frame(maxWidth: .infinity).padding(.top, 80)
             } else {
-                VersionGroups(options: options, ref: request.ref, current: request.current?.url, inset: Metrics.edge) { option in
+                VersionGroups(options: options, ref: request.ref, current: request.current?.url, inset: Metrics.edge, isRangeLast: true) { option in
                     request.onPick(option)
                     dismiss()
                 }
@@ -51,6 +51,8 @@ struct VersionGroups: View {
     let ref: MediaRef
     let current: String?
     let inset: CGFloat
+    /// Puts HDR or Dolby Vision at the end of the line, and not after the size.
+    var isRangeLast = false
     let onPick: (StreamOption) -> Void
     @State private var open: Set<String>?
 
@@ -90,7 +92,7 @@ struct VersionGroups: View {
             } label: {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(option.details).font(.system(size: 16, weight: option.url == current ? .bold : .medium))
+                        Text(option.details(isRangeLast: isRangeLast)).font(.system(size: 16, weight: option.url == current ? .bold : .medium))
                         Text(option.releaseName).font(.system(size: 13)).foregroundStyle(Color.dim).lineLimit(2)
                     }
                     .multilineTextAlignment(.leading)
@@ -116,10 +118,12 @@ extension StreamOption {
     var label: String { [Format.version(quality, range), size.map(Format.size)].compactMap { $0 }.joined(separator: " · ") }
 
     /// The same without the quality, for a list that is already sorted by it.
-    var details: String {
+    func details(isRangeLast: Bool) -> String {
         // English is only a guess when nothing is mentioned, so it isn't shown alone.
         let spoken = languages == ["en"] ? nil : languages.prefix(3).map(Format.language).joined(separator: ", ")
-        return [size.map(Format.size) ?? "Unknown size", range, spoken, isReady ? nil : "Not cached"].compactMap { $0 }.joined(separator: " · ")
+        var parts = [size.map(Format.size) ?? "Unknown size", spoken, isReady ? nil : "Not cached"]
+        parts.insert(range, at: isRangeLast ? parts.count : 1)
+        return parts.compactMap { $0 }.joined(separator: " · ")
     }
 }
 
