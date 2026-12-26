@@ -20,6 +20,7 @@ struct PlayerScreen: View {
     @State private var brightnessAtStart: Double?
     /// Goes back to false by itself, also when iOS takes the finger over because the app is left with a swipe.
     @GestureState private var isSliding = false
+    @GestureState private var isPinching = false
     @Environment(\.accessibilityVoiceOverEnabled) private var hasVoiceOver
 
     var body: some View {
@@ -47,6 +48,7 @@ struct PlayerScreen: View {
             brightnessAtStart = nil
             showControls()
         }
+        .onChange(of: isPinching) { if !$0 { session.engine.surface.endPinch() } }
         // It can also be changed in Control Center, or while the app is away.
         .onReceive(NotificationCenter.default.publisher(for: UIScreen.brightnessDidChangeNotification)) { _ in readBrightness() }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in readBrightness() }
@@ -68,9 +70,11 @@ struct PlayerScreen: View {
             side(10)
         }
         .ignoresSafeArea()
-        .simultaneousGesture(MagnificationGesture().onEnded { scale in
-            if abs(scale - 1) > 0.08 { session.engine.surface.fillsScreen = scale > 1 }
-        })
+        .simultaneousGesture(
+            MagnificationGesture()
+                .updating($isPinching) { _, isPinching, _ in isPinching = true }
+                .onChanged { session.engine.surface.pinch(by: $0) }
+        )
         .accessibilityHidden(true)
     }
 
@@ -90,7 +94,7 @@ struct PlayerScreen: View {
                 if brightnessAtStart == nil {
                     // Swipes from the top and bottom edge belong to iOS, like the one for leaving the app.
                     let height = UIScreen.main.bounds.height, start = value.startLocation.y
-                    guard abs(value.translation.height) > abs(value.translation.width), start > 30, start < height - 30 else { return }
+                    guard !isPinching, abs(value.translation.height) > abs(value.translation.width), start > 30, start < height - 30 else { return }
                     brightnessAtStart = UIScreen.main.brightness
                     // The slider is one of the controls, so they all stay until the finger is gone.
                     if isPanelOpen { closePanel() } else { showControls() }
