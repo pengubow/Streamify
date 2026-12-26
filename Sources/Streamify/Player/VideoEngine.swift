@@ -452,6 +452,7 @@ extension VideoEngine: @preconcurrency AVPictureInPictureControllerDelegate {
         isPiPBusy = true
         // It goes on playing, so the app won't be asleep.
         if state.isPlaying { mayHaveLostSound = false }
+        surface.isInPiP = true
         onPiP?(true)
         // iOS may have announced the background first.
         comeBack()
@@ -476,6 +477,7 @@ extension VideoEngine: @preconcurrency AVPictureInPictureControllerDelegate {
 
     private func pipEnded() {
         isPiPBusy = false
+        surface.isInPiP = false
         onPiP?(false)
         if UIApplication.shared.applicationState == .background {
             leave()

@@ -7,6 +7,8 @@ final class VideoSurface: UIView {
     var onLayout: (() -> Void)?
     /// Width divided by height, once known.
     var aspect: CGFloat = 0 { didSet { if aspect != oldValue { setNeedsLayout() } } }
+    /// In picture in picture, iOS decides about the size of the video layer.
+    var isInPiP = false { didSet { if !isInPiP, oldValue { setNeedsLayout() } } }
     /// Cuts off what is outside of the area for the video.
     private let crop = UIView()
     /// As large as the whole video in the normal view. Pinching only scales it, so the video layer itself never changes.
@@ -32,15 +34,22 @@ final class VideoSurface: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if !isInPiP { arrange() }
+        onLayout?()
+    }
+
+    private func arrange() {
         let fit = fit
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         picture.bounds = CGRect(origin: .zero, size: fit.size)
         videoLayer.contentsScale = window?.screen.nativeScale ?? UIScreen.main.nativeScale
         videoLayer.frame = picture.bounds
+        // Here the layer has the exact shape of the video. The window of picture in picture is only close to it,
+        // and fitting the video into that would leave black lines.
+        videoLayer.videoGravity = aspect > 0 ? .resizeAspectFill : .resizeAspect
         CATransaction.commit()
         place(isFilling ? fit.zoom : 1, fit)
-        onLayout?()
     }
 
     var isReady: Bool { window != nil && bounds.width > bounds.height && bounds.height > 2 }
