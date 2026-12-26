@@ -30,36 +30,54 @@ import Testing
 
     @Test(arguments: [false, true]) func findsBars(is10Bit: Bool) {
         var bars = BlackBars()
-        for seed in 0..<4 { look(&bars, top: 46, is10Bit: is10Bit, seed: seed) }
-        #expect(bars.size == .none)
-        look(&bars, top: 46, is10Bit: is10Bit, seed: 4)
-        #expect((46...50).contains(bars.size.vertical) && bars.size.horizontal == 0)
+        for seed in 0..<7 { look(&bars, top: 46, is10Bit: is10Bit, seed: seed) }
+        #expect(bars.edges == .none)
+        look(&bars, top: 46, is10Bit: is10Bit, seed: 7)
+        #expect(bars.edges == .init(top: 48, bottom: 48))
 
         var old = BlackBars()
-        for seed in 0..<5 { look(&old, side: 80, is10Bit: is10Bit, seed: seed) }
-        #expect((80...84).contains(old.size.horizontal) && old.size.vertical == 0)
+        for seed in 0..<8 { look(&old, side: 80, is10Bit: is10Bit, seed: seed) }
+        #expect(old.edges == .init(left: 82, right: 82))
+    }
+
+    @Test func findsUnevenBars() {
+        var bars = BlackBars()
+        for seed in 0..<8 { look(&bars, top: 44, bottom: 48, seed: seed) }
+        #expect(bars.edges == .init(top: 46, bottom: 50))
+
+        // Only one line at the top.
+        var single = BlackBars()
+        for seed in 0..<59 { look(&single, top: 6, bottom: 0, seed: seed) }
+        #expect(single.edges == .none)
+        look(&single, top: 6, bottom: 0, seed: 59)
+        #expect(single.edges == .init(top: 8))
     }
 
     @Test func leavesPictureAlone() {
         var full = BlackBars()
         for seed in 0..<10 { look(&full, seed: seed) }
-        #expect(full.size == .none)
+        #expect(full.edges == .none)
 
         // A black screen says nothing, and in the dark the edge is somewhere else every time.
         var dark = BlackBars()
         for seed in 0..<10 { look(&dark, level: 14...20, seed: seed) }
-        for seed in 0..<10 { look(&dark, top: 20 + seed * 5, bottom: 70 - seed * 4, seed: seed) }
-        #expect(dark.size == .none)
+        #expect(dark.seen == [nil, nil, nil, nil])
+        for seed in 0..<12 { look(&dark, top: 20 + seed * 5, bottom: 75 - seed * 4, seed: seed) }
+        #expect(dark.edges == .none)
     }
 
     @Test func followsChangesOfTheFormat() {
         var bars = BlackBars()
-        for seed in 0..<8 { look(&bars, top: 46, seed: seed) }
-        #expect(bars.size.vertical > 0)
-        look(&bars, seed: 8)
-        #expect(bars.size.vertical == 0)
-        // Like after the logo at the beginning, which often fills the whole frame.
-        for seed in 9..<69 { look(&bars, top: 46, seed: seed) }
-        #expect(bars.size.vertical > 0)
+        // The logo at the beginning often fills the whole frame.
+        for seed in 0..<6 { look(&bars, seed: seed) }
+        for seed in 6..<14 { look(&bars, top: 46, seed: seed) }
+        #expect(bars.edges == .init(top: 48, bottom: 48))
+        look(&bars, seed: 14)
+        #expect(bars.edges == .none)
+        // From then on it takes half a minute.
+        for seed in 15..<74 { look(&bars, top: 46, seed: seed) }
+        #expect(bars.edges == .none)
+        for seed in 74..<76 { look(&bars, top: 46, seed: seed) }
+        #expect(bars.edges == .init(top: 48, bottom: 48))
     }
 }

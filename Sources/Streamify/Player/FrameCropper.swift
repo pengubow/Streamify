@@ -1,31 +1,38 @@
 import AVFoundation
 import ObjectiveC
 import StreamifyCore
+import UIKit
 
-/// Looks at the frames on their way from mpv to the video layer, and can cut off black bars that are part of them.
+/// Looks at the frames on their way from mpv to the video layer, finds black bars that are part of them, and can cut those off.
 /// The window of picture in picture gets its shape from the frames, so that is the only way to change it.
 final class FrameCropper: @unchecked Sendable {
     private struct Work {
         var bars = BlackBars()
-        var frameSize = CGSize.zero
+        var width = 0, height = 0
+        var looks = 0
         var lastLook = CMTime.invalid
         var isOn = false
+        var pool: CVPixelBufferPool?
+        var poolSize = (width: 0, height: 0, format: OSType(0))
         var format: CMVideoFormatDescription?
     }
 
     private typealias Enqueue = @convention(c) (AnyObject, Selector, CMSampleBuffer) -> Void
     nonisolated(unsafe) private static var key: UInt8 = 0
-    /// On the frame while it is cropped. Holds what was there before, because decoders use the same memory again.
-    private static let mark = "StreamifyOldAperture" as CFString
-    private static let formats: Set<OSType> = [
-        kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-        kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+    nonisolated(unsafe) private static var isListening = false
+    /// All have brightness and color in two separate parts. The value is the size of one pixel of brightness.
+    private static let formats: [OSType: Int] = [
+        kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange: 1, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange: 1,
+        kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange: 2, kCVPixelFormatType_420YpCbCr10BiPlanarFullRange: 2
     ]
 
     private let lock = NSLock()
     private var work = Work()
+    /// The bars as parts of the width and height. Called on mpv's thread.
+    private let onBars: @Sendable (UIEdgeInsets) -> Void
 
-    init(_ layer: AVSampleBufferDisplayLayer) {
+    init(_ layer: AVSampleBufferDisplayLayer, onBars: @escaping @Sendable (UIEdgeInsets) -> Void) {
+        self.onBars = onBars
         // The same object that mpv gives its frames to.
         let target: NSObject
         if #available(iOS 17.0, *) { target = layer.sampleBufferRenderer } else { target = layer }
@@ -39,17 +46,15 @@ final class FrameCropper: @unchecked Sendable {
         set { lock.withLock { work.isOn = newValue } }
     }
 
-    var hasBars: Bool { lock.withLock { work.bars.size != .none } }
+    var hasBars: Bool { lock.withLock { work.bars.edges != .none } }
 
-    /// For a new video.
-    func reset() {
+    /// For the log.
+    var summary: String {
         lock.withLock {
-            work.bars = BlackBars()
-            work.lastLook = .invalid
+            let edges = work.bars.edges, seen = work.bars.seen.map { $0.map(String.init) ?? "dark" }.joined(separator: "/")
+            return "\(work.width)×\(work.height) video, bars \(edges.top)/\(edges.bottom)/\(edges.left)/\(edges.right), last seen \(seen), \(work.looks) looks"
         }
     }
-
-    nonisolated(unsafe) private static var isListening = false
 
     private static func listen(to target: NSObject) {
         let name = NSSelectorFromString("enqueueSampleBuffer:")
@@ -67,60 +72,68 @@ final class FrameCropper: @unchecked Sendable {
 
     /// Nil when the frame can stay as it is.
     private func pass(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
-        guard let pixels = CMSampleBufferGetImageBuffer(sample) else { return nil }
+        guard let pixels = CMSampleBufferGetImageBuffer(sample), let pixelSize = Self.formats[CVPixelBufferGetPixelFormatType(pixels)] else { return nil }
         return lock.withLock {
-            look(at: pixels, time: CMSampleBufferGetPresentationTimeStamp(sample))
-            let bars = work.isOn ? work.bars.size : BlackBars.Size.none
-            guard bars != .none || CVBufferCopyAttachment(pixels, Self.mark, nil) != nil else { return nil }
-            crop(pixels, by: bars)
-            return copy(of: sample, with: pixels)
+            look(at: pixels, pixelSize, time: CMSampleBufferGetPresentationTimeStamp(sample))
+            guard work.isOn, work.bars.edges != .none, let part = cut(pixels, pixelSize, by: work.bars.edges) else { return nil }
+            return copy(of: sample, with: part)
         }
     }
 
-    private func look(at pixels: CVPixelBuffer, time: CMTime) {
-        let size = CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
-        if size != work.frameSize {
-            work.frameSize = size
-            work.bars = BlackBars()
+    private func look(at pixels: CVPixelBuffer, _ pixelSize: Int, time: CMTime) {
+        let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels), old = work.bars.edges
+        if width != work.width || height != work.height {
+            (work.width, work.height, work.bars, work.looks) = (width, height, BlackBars(), 0)
         } else if work.lastLook.isValid, abs((time - work.lastLook).seconds) < 0.5 {
             return
         }
-        work.lastLook = time
-        let format = CVPixelBufferGetPixelFormatType(pixels)
-        guard Self.formats.contains(format), CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else { return }
+        guard CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else { return }
         defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
         guard let start = CVPixelBufferGetBaseAddressOfPlane(pixels, 0) else { return }
-        let is8Bit = format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-        let old = work.bars.size
-        work.bars.look(at: BlackBars.Frame(
-            start: start, width: Int(size.width), height: Int(size.height),
-            bytesPerRow: CVPixelBufferGetBytesPerRowOfPlane(pixels, 0), bytesPerPixel: is8Bit ? 1 : 2
-        ))
-        let new = work.bars.size
-        if new != old {
-            AppLog.write("Player: black bars in the \(Int(size.width))×\(Int(size.height)) video: \(new.vertical) above and below, \(new.horizontal) at the sides")
-        }
+        work.lastLook = time
+        work.looks += 1
+        let bytesPerRow = CVPixelBufferGetBytesPerRowOfPlane(pixels, 0)
+        work.bars.look(at: BlackBars.Frame(start: start, width: width, height: height, bytesPerRow: bytesPerRow, bytesPerPixel: pixelSize))
+        let new = work.bars.edges
+        guard new != old else { return }
+        AppLog.write("Player: black bars in the \(width)×\(height) video: top \(new.top), bottom \(new.bottom), left \(new.left), right \(new.right)")
+        let (x, y) = (1 / CGFloat(width), 1 / CGFloat(height))
+        onBars(UIEdgeInsets(top: CGFloat(new.top) * y, left: CGFloat(new.left) * x, bottom: CGFloat(new.bottom) * y, right: CGFloat(new.right) * x))
     }
 
-    /// Tells iOS which part of the frame is the picture. Nothing is copied or drawn again, so HDR stays as it is.
-    private func crop(_ pixels: CVPixelBuffer, by bars: BlackBars.Size) {
-        let old = CVBufferCopyAttachment(pixels, Self.mark, nil) ?? CVBufferCopyAttachment(pixels, kCVImageBufferCleanApertureKey, nil)
-        if bars == .none {
-            CVBufferRemoveAttachment(pixels, Self.mark)
-            if let old, CFDictionaryGetCount((old as! CFDictionary)) > 0 {
-                CVBufferSetAttachment(pixels, kCVImageBufferCleanApertureKey, old, .shouldPropagate)
-            } else {
-                CVBufferRemoveAttachment(pixels, kCVImageBufferCleanApertureKey)
-            }
-            return
+    /// A smaller frame with only the picture. The pixels are copied as they are, so HDR and Dolby Vision stay the same.
+    private func cut(_ pixels: CVPixelBuffer, _ pixelSize: Int, by edges: BlackBars.Edges) -> CVPixelBuffer? {
+        let size = (width: work.width - edges.left - edges.right, height: work.height - edges.top - edges.bottom, format: CVPixelBufferGetPixelFormatType(pixels))
+        if work.pool == nil || work.poolSize != size {
+            let attributes: [CFString: Any] = [
+                kCVPixelBufferPixelFormatTypeKey: size.format, kCVPixelBufferWidthKey: size.width, kCVPixelBufferHeightKey: size.height,
+                kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any], kCVPixelBufferMetalCompatibilityKey: true
+            ]
+            (work.pool, work.poolSize) = (nil, size)
+            CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &work.pool)
+            AppLog.write("Player: PiP gets \(size.width)×\(size.height) frames\(work.pool == nil ? ", but there is no memory for them" : "")")
         }
-        CVBufferSetAttachment(pixels, Self.mark, old ?? [:] as CFDictionary, .shouldNotPropagate)
-        let part: [CFString: Int] = [
-            kCVImageBufferCleanApertureWidthKey: Int(work.frameSize.width) - 2 * bars.horizontal,
-            kCVImageBufferCleanApertureHeightKey: Int(work.frameSize.height) - 2 * bars.vertical,
-            kCVImageBufferCleanApertureHorizontalOffsetKey: 0, kCVImageBufferCleanApertureVerticalOffsetKey: 0
-        ]
-        CVBufferSetAttachment(pixels, kCVImageBufferCleanApertureKey, part as CFDictionary, .shouldPropagate)
+        var result: CVPixelBuffer?
+        guard let pool = work.pool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &result) == kCVReturnSuccess, let result,
+              CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+        guard CVPixelBufferLockBaseAddress(result, []) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(result, []) }
+        // Color has half the lines, and half the pixels with two values each, so its lines are just as long.
+        for (plane, lines) in [(0, 1), (1, 2)] {
+            guard let from = CVPixelBufferGetBaseAddressOfPlane(pixels, plane), let to = CVPixelBufferGetBaseAddressOfPlane(result, plane) else { return nil }
+            let fromRow = CVPixelBufferGetBytesPerRowOfPlane(pixels, plane), toRow = CVPixelBufferGetBytesPerRowOfPlane(result, plane)
+            for line in 0..<CVPixelBufferGetHeightOfPlane(result, plane) {
+                memcpy(to + line * toRow, from + (line + edges.top / lines) * fromRow + edges.left * pixelSize, size.width * pixelSize)
+            }
+        }
+        CVBufferRemoveAllAttachments(result)
+        for mode in [CVAttachmentMode.shouldPropagate, .shouldNotPropagate] {
+            if let attachments = CVBufferCopyAttachments(pixels, mode) { CVBufferSetAttachments(result, attachments, mode) }
+        }
+        CVBufferRemoveAttachment(result, kCVImageBufferCleanApertureKey)
+        CVBufferRemoveAttachment(result, kCVImageBufferPreferredCleanApertureKey)
+        return result
     }
 
     private func copy(of sample: CMSampleBuffer, with pixels: CVPixelBuffer) -> CMSampleBuffer? {

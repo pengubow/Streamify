@@ -95,7 +95,6 @@ final class VideoEngine: NSObject {
         hasStarted = false
         hasSoundRunDry = false
         heldPosition = nil
-        surface.cropper.reset()
         (gamma, primaries, peak, dolbyProfile, range) = ("", "", 0, 0, nil)
         (width, height) = (0, 0)
         seekTarget = nil
@@ -451,6 +450,7 @@ extension VideoEngine: @preconcurrency AVPictureInPictureControllerDelegate {
         isPiPBusy = true
         // It goes on playing, so the app won't be asleep.
         if state.isPlaying { mayHaveLostSound = false }
+        AppLog.write("Player: PiP starts, \(surface.cropper.summary)")
         surface.isInPiP = true
         surface.cropper.isOn = true
         onPiP?(true)

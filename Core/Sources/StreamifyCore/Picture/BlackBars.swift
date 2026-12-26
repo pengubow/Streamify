@@ -1,12 +1,9 @@
 /// Finds black bars that are stored in the video itself. Many movies are saved as 16:9 with the bars inside the picture.
 public struct BlackBars: Sendable {
-    /// How much is black on each of the two sides, in pixels.
-    public struct Size: Equatable, Sendable {
-        public static let none = Size()
-        /// Above and below.
-        public var vertical = 0
-        /// Left and right.
-        public var horizontal = 0
+    /// How much is black on each side, in pixels.
+    public struct Edges: Equatable, Sendable {
+        public static let none = Edges()
+        public var top = 0, bottom = 0, left = 0, right = 0
     }
 
     /// The brightness of one frame, in memory.
@@ -20,56 +17,80 @@ public struct BlackBars: Sendable {
             (self.start, self.width, self.height, self.bytesPerRow, self.bytesPerPixel) = (start, width, height, bytesPerRow, bytesPerPixel)
         }
 
-        fileprivate func isBright(_ x: Int, _ y: Int) -> Bool {
-            // Black is 16 in most videos, and compression makes it a little uneven.
-            start.load(fromByteOffset: y * bytesPerRow + x * bytesPerPixel + bytesPerPixel - 1, as: UInt8.self) > 22
+        fileprivate func level(_ x: Int, _ y: Int) -> Int {
+            Int(start.load(fromByteOffset: y * bytesPerRow + x * bytesPerPixel + bytesPerPixel - 1, as: UInt8.self))
         }
     }
 
-    /// What can be cut off. It only grows after several frames agree, but shrinks at once, so no picture gets lost.
-    public private(set) var size = Size.none
-    private var vertical = Side(), horizontal = Side()
+    /// What can be cut off. It only grows after several frames agree, but goes away at once, so no picture gets lost.
+    public private(set) var edges = Edges.none
+    /// What the last frame looked like: top, bottom, left and right. Nil where it was too dark to tell.
+    public private(set) var seen: [Int?] = [nil, nil, nil, nil]
+    private var sides = [Side](repeating: Side(), count: 4)
 
     public init() {}
 
-    /// Call about twice a second. The last half minute counts, because some movies change their format in between.
+    /// Call about twice a second.
     public mutating func look(at frame: Frame) {
-        guard frame.width >= 64, frame.height >= 64 else { return }
-        let columns = Self.spread(96, over: frame.width), rows = Self.spread(96, over: frame.height)
-        vertical.add(Self.measure(frame.height) { y in columns.lazy.filter { frame.isBright($0, y) }.prefix(3).count == 3 })
-        horizontal.add(Self.measure(frame.width) { x in rows.lazy.filter { frame.isBright(x, $0) }.prefix(3).count == 3 })
-        size = Size(vertical: vertical.bar(of: frame.height), horizontal: horizontal.bar(of: frame.width))
+        let (width, height) = (frame.width, frame.height)
+        guard width >= 64, height >= 64 else { return }
+        let columns = Self.spread(96, over: width), rows = Self.spread(96, over: height)
+        seen = [
+            Self.measure(height) { line in columns.map { frame.level($0, line) } },
+            Self.measure(height) { line in columns.map { frame.level($0, height - 1 - line) } },
+            Self.measure(width) { line in rows.map { frame.level(line, $0) } },
+            Self.measure(width) { line in rows.map { frame.level(width - 1 - line, $0) } }
+        ]
+        for index in 0..<4 {
+            let length = index < 2 ? height : width
+            // Bars nearly always come in pairs. A single one has to prove itself for longer.
+            let isPair = seen[index].flatMap { own in seen[index ^ 1].map { abs(own - $0) <= Self.slack(length) } } ?? false
+            sides[index].add(seen[index], isPair: isPair, length: length)
+        }
+        edges = Edges(top: sides[0].cut(height), bottom: sides[1].cut(height), left: sides[2].cut(width), right: sides[3].cut(width))
     }
 
     private static func spread(_ count: Int, over length: Int) -> [Int] { (0..<count).map { ($0 * 2 + 1) * length / (count * 2) } }
 
-    /// Nil when it's too dark to tell.
-    private static func measure(_ length: Int, isPicture: (Int) -> Bool) -> (bar: Int, isEven: Bool)? {
+    /// Goes from the edge towards the middle until something differs from the plain dark line at the edge.
+    private static func measure(_ length: Int, line: (Int) -> [Int]) -> Int? {
+        let edge = line(0)
+        guard let darkest = edge.min(), let brightest = edge.max(), brightest <= 48, brightest - darkest <= 8 else { return 0 }
         // Real bars are never larger than a quarter.
-        let limit = length / 4
-        let first = (0..<limit).first(where: isPicture), last = (0..<limit).first { isPicture(length - 1 - $0) }
-        guard let bar = [first, last].compactMap({ $0 }).min() else { return nil }
-        return (bar, abs((first ?? limit) - (last ?? limit)) <= tolerance(length))
+        return (1..<length / 4).first { line($0).lazy.filter { $0 > brightest + 6 || $0 < darkest - 6 }.prefix(3).count == 3 }
     }
 
+    /// How exactly frames have to agree.
     private static func tolerance(_ length: Int) -> Int { max(2, length / 400) }
+    /// Compression makes the lines next to the picture uneven.
+    private static func slack(_ length: Int) -> Int { max(4, length / 100) }
 
     private struct Side {
-        private var recent: [(bar: Int, isEven: Bool)] = []
+        private var bar = 0
+        private var recent: [Int] = []
+        /// How many frames it takes. Movies that change their format would zoom back and forth all the time otherwise.
+        private var patience = 8
 
-        mutating func add(_ found: (bar: Int, isEven: Bool)?) {
+        mutating func add(_ found: Int?, isPair: Bool, length: Int) {
             guard let found else { return }
+            let slack = BlackBars.slack(length), tolerance = BlackBars.tolerance(length)
+            if bar > 0, found < bar - slack {
+                bar = 0
+                recent = []
+                patience = min(max(60, patience * 2), 1200)
+            }
             recent.append(found)
-            if recent.count > 60 { recent.removeFirst() }
+            if recent.count > max(patience, 60) { recent.removeFirst() }
+            let last = recent.suffix(isPair ? patience : max(patience, 60)).sorted()
+            guard last.count >= (isPair ? patience : max(patience, 60)) else { return }
+            // The edge of a dark scene moves around, the one of a bar doesn't.
+            let usual = last[last.count / 2]
+            guard usual > 1, usual > bar + slack || bar == 0, last[0] >= usual - slack,
+                  last.filter({ abs($0 - usual) <= tolerance }).count * 2 > last.count else { return }
+            bar = usual
         }
 
-        func bar(of length: Int) -> Int {
-            let tolerance = BlackBars.tolerance(length)
-            guard let smallest = recent.map(\.bar).min(), smallest > 1 else { return 0 }
-            // The edge of a dark scene moves around, and it's rarely the same on both sides.
-            guard recent.filter({ $0.isEven && $0.bar <= smallest + tolerance }).count >= 5 else { return 0 }
-            // The first lines of the picture are often a mix of both.
-            return (smallest + tolerance + 1) / 2 * 2
-        }
+        /// The first lines of the picture are often a mix of both. Even numbers, because colors are stored for two lines at once.
+        func cut(_ length: Int) -> Int { bar == 0 ? 0 : (bar + BlackBars.tolerance(length) + 1) / 2 * 2 }
     }
 }
