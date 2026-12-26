@@ -95,6 +95,7 @@ final class VideoEngine: NSObject {
         hasStarted = false
         hasSoundRunDry = false
         heldPosition = nil
+        surface.cropper.reset()
         (gamma, primaries, peak, dolbyProfile, range) = ("", "", 0, 0, nil)
         (width, height) = (0, 0)
         seekTarget = nil
@@ -435,11 +436,9 @@ final class VideoEngine: NSObject {
         pip = controller
     }
 
-    func togglePiP() {
+    func startPiP() {
         guard let pip else { return }
-        if pip.isPictureInPictureActive {
-            pip.stopPictureInPicture()
-        } else if pip.isPictureInPicturePossible {
+        if pip.isPictureInPicturePossible {
             pip.startPictureInPicture()
         } else {
             AppLog.write("Player: PiP is not possible right now")
@@ -453,9 +452,17 @@ extension VideoEngine: @preconcurrency AVPictureInPictureControllerDelegate {
         // It goes on playing, so the app won't be asleep.
         if state.isPlaying { mayHaveLostSound = false }
         surface.isInPiP = true
+        surface.cropper.isOn = true
         onPiP?(true)
         // iOS may have announced the background first.
         comeBack()
+        refreshPausedFrame()
+    }
+
+    /// The black bars are only cut off, or back again, with a new frame.
+    private func refreshPausedFrame() {
+        guard case .none = absence, surface.cropper.hasBars, hasStarted, !state.isPlaying, !state.hasEnded else { return }
+        seek(to: state.position)
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
@@ -469,6 +476,7 @@ extension VideoEngine: @preconcurrency AVPictureInPictureControllerDelegate {
 
     func pictureInPictureControllerWillStopPictureInPicture(_ controller: AVPictureInPictureController) {
         isPiPBusy = true
+        surface.cropper.isOn = false
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
@@ -478,12 +486,15 @@ extension VideoEngine: @preconcurrency AVPictureInPictureControllerDelegate {
     private func pipEnded() {
         isPiPBusy = false
         surface.isInPiP = false
+        surface.cropper.isOn = false
         onPiP?(false)
         if UIApplication.shared.applicationState == .background {
             leave()
         } else if surface.needsFlush {
             surface.videoLayer.flush()
             seek(to: state.position)
+        } else {
+            refreshPausedFrame()
         }
     }
 
@@ -506,7 +517,9 @@ extension VideoEngine: @preconcurrency AVPictureInPictureSampleBufferPlaybackDel
 
     func pictureInPictureControllerIsPlaybackPaused(_ controller: AVPictureInPictureController) -> Bool { !state.isPlaying }
 
-    func pictureInPictureController(_ controller: AVPictureInPictureController, didTransitionToRenderSize size: CMVideoDimensions) {}
+    func pictureInPictureController(_ controller: AVPictureInPictureController, didTransitionToRenderSize size: CMVideoDimensions) {
+        AppLog.write("Player: PiP window is \(size.width)×\(size.height)")
+    }
 
     func pictureInPictureController(_ controller: AVPictureInPictureController, skipByInterval interval: CMTime, completion done: @escaping () -> Void) {
         seek(to: state.position + interval.seconds)

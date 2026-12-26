@@ -25,15 +25,22 @@ struct PlayerScreen: View {
 
     var body: some View {
         ZStack {
-            touchArea
-            subtitles
             if case .failed(let text) = session.phase {
                 failure(text)
             } else {
-                controls.opacity(areControlsVisible ? 1 : 0).allowsHitTesting(areControlsVisible)
-                if showsSpinner, !isShowingControls || isPanelOpen { ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false) }
-                offer
-                panel
+                ZStack {
+                    touchArea
+                    subtitles
+                    controls.opacity(areControlsVisible ? 1 : 0).allowsHitTesting(areControlsVisible)
+                    if showsSpinner, !isShowingControls || isPanelOpen { ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false) }
+                    offer
+                    panel
+                }
+                // The window of picture in picture has its own controls.
+                .opacity(session.isPiPActive ? 0 : 1)
+                .allowsHitTesting(!session.isPiPActive)
+                .accessibilityHidden(session.isPiPActive)
+                .animation(.quick, value: session.isPiPActive)
             }
         }
         .foregroundStyle(.white)
@@ -43,6 +50,7 @@ struct PlayerScreen: View {
         .onDisappear { hiding?.cancel() }
         .onChange(of: session.isPlaying) { _ in showControls() }
         .onChange(of: session.episode) { _ in showControls() }
+        .onChange(of: session.isPiPActive) { _ in closePanel() }
         .onChange(of: isSliding) { isSliding in
             guard !isSliding, brightnessAtStart != nil else { return }
             brightnessAtStart = nil
@@ -177,7 +185,7 @@ struct PlayerScreen: View {
             .shadow(color: .black.opacity(0.4), radius: 4)
             Spacer(minLength: 16)
             if session.engine.canUsePiP {
-                CircleButton(icon: session.isPiPActive ? "pip.exit" : "pip.enter", label: "Picture in picture") { session.engine.togglePiP() }
+                CircleButton(icon: "pip.enter", label: "Picture in picture") { session.engine.startPiP() }
             }
             PanelButton(quality: session.quality, range: session.range, isConfirmed: session.isQualityConfirmed) {
                 hiding?.cancel()

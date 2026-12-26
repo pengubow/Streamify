@@ -4,6 +4,7 @@ import UIKit
 /// The view mpv draws into. Uses Apple's own video layer, which handles HDR, Dolby Vision and PiP.
 final class VideoSurface: UIView {
     let videoLayer = AVSampleBufferDisplayLayer()
+    let cropper: FrameCropper
     var onLayout: (() -> Void)?
     /// Width divided by height, once known.
     var aspect: CGFloat = 0 { didSet { if aspect != oldValue { setNeedsLayout() } } }
@@ -18,6 +19,7 @@ final class VideoSurface: UIView {
     private var pinched: CGFloat?
 
     override init(frame: CGRect) {
+        cropper = FrameCropper(videoLayer)
         super.init(frame: frame)
         backgroundColor = .black
         clipsToBounds = true
