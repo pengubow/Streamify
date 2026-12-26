@@ -71,9 +71,12 @@ final class VideoEngine: NSObject {
         setUpPiP()
         let center = NotificationCenter.default
         for (name, action) in [
-            (UIApplication.didEnterBackgroundNotification, { (engine: VideoEngine) in engine.leave() }),
+            // Picture in picture may start by itself now, and its window gets the shape of the last frame.
+            (UIApplication.willResignActiveNotification, { (engine: VideoEngine) in if engine.state.isPlaying { engine.surface.cropper.isOn = true } }),
+            (UIApplication.didEnterBackgroundNotification, { $0.leave() }),
             (UIApplication.willEnterForegroundNotification, { $0.comeBack() }),
             (UIApplication.didBecomeActiveNotification, { engine in
+                if !engine.isPiPActive, !engine.isPiPBusy { engine.surface.cropper.isOn = false }
                 engine.comeBack()
                 // Everything is ready before play is pressed. Only music from another app may go on until then.
                 if engine.state.isPlaying || !AVAudioSession.sharedInstance().isOtherAudioPlaying {
@@ -437,10 +440,14 @@ final class VideoEngine: NSObject {
 
     func startPiP() {
         guard let pip else { return }
-        if pip.isPictureInPicturePossible {
-            pip.startPictureInPicture()
-        } else {
-            AppLog.write("Player: PiP is not possible right now")
+        guard pip.isPictureInPicturePossible else { return AppLog.write("Player: PiP is not possible right now") }
+        let cropper = surface.cropper!
+        cropper.isOn = true
+        if cropper.isWaiting, !state.isPlaying, !state.hasEnded, case .none = absence { seek(to: state.position) }
+        Task { [weak self] in
+            for _ in 0..<40 where cropper.isWaiting { try? await Task.sleep(nanoseconds: 25_000_000) }
+            // Nil when the player was closed in the meantime.
+            self?.pip?.startPictureInPicture()
         }
     }
 }
@@ -456,13 +463,6 @@ extension VideoEngine: @preconcurrency AVPictureInPictureControllerDelegate {
         onPiP?(true)
         // iOS may have announced the background first.
         comeBack()
-        refreshPausedFrame()
-    }
-
-    /// The black bars are only cut off, or back again, with a new frame.
-    private func refreshPausedFrame() {
-        guard case .none = absence, surface.cropper.hasBars, hasStarted, !state.isPlaying, !state.hasEnded else { return }
-        seek(to: state.position)
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
@@ -476,7 +476,6 @@ extension VideoEngine: @preconcurrency AVPictureInPictureControllerDelegate {
 
     func pictureInPictureControllerWillStopPictureInPicture(_ controller: AVPictureInPictureController) {
         isPiPBusy = true
-        surface.cropper.isOn = false
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
@@ -493,8 +492,6 @@ extension VideoEngine: @preconcurrency AVPictureInPictureControllerDelegate {
         } else if surface.needsFlush {
             surface.videoLayer.flush()
             seek(to: state.position)
-        } else {
-            refreshPausedFrame()
         }
     }
 

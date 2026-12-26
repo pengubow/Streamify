@@ -12,6 +12,7 @@ final class FrameCropper: @unchecked Sendable {
         var looks = 0
         var lastLook = CMTime.invalid
         var isOn = false
+        var hasCut = false
         var pool: CVPixelBufferPool?
         var poolSize = (width: 0, height: 0, format: OSType(0))
         var format: CMVideoFormatDescription?
@@ -28,11 +29,11 @@ final class FrameCropper: @unchecked Sendable {
 
     private let lock = NSLock()
     private var work = Work()
-    /// The bars as parts of the width and height. Called on mpv's thread.
-    private let onBars: @Sendable (UIEdgeInsets) -> Void
+    /// How much of the width and height is picture. Called on mpv's thread.
+    private let onPicture: @Sendable (CGSize) -> Void
 
-    init(_ layer: AVSampleBufferDisplayLayer, onBars: @escaping @Sendable (UIEdgeInsets) -> Void) {
-        self.onBars = onBars
+    init(_ layer: AVSampleBufferDisplayLayer, onPicture: @escaping @Sendable (CGSize) -> Void) {
+        self.onPicture = onPicture
         // The same object that mpv gives its frames to.
         let target: NSObject
         if #available(iOS 17.0, *) { target = layer.sampleBufferRenderer } else { target = layer }
@@ -43,10 +44,11 @@ final class FrameCropper: @unchecked Sendable {
     /// Cuts the bars off from the next frame on.
     var isOn: Bool {
         get { lock.withLock { work.isOn } }
-        set { lock.withLock { work.isOn = newValue } }
+        set { lock.withLock { (work.isOn, work.hasCut) = (newValue, work.hasCut && newValue) } }
     }
 
-    var hasBars: Bool { lock.withLock { work.bars.edges != .none } }
+    /// No frame without bars has come through yet.
+    var isWaiting: Bool { lock.withLock { work.isOn && !work.hasCut && work.bars.edges != .none } }
 
     /// For the log.
     var summary: String {
@@ -75,8 +77,12 @@ final class FrameCropper: @unchecked Sendable {
         guard let pixels = CMSampleBufferGetImageBuffer(sample), let pixelSize = Self.formats[CVPixelBufferGetPixelFormatType(pixels)] else { return nil }
         return lock.withLock {
             look(at: pixels, pixelSize, time: CMSampleBufferGetPresentationTimeStamp(sample))
-            guard work.isOn, work.bars.edges != .none, let part = cut(pixels, pixelSize, by: work.bars.edges) else { return nil }
-            return copy(of: sample, with: part)
+            let edges = work.bars.edges
+            // The layer cuts off bars by itself while they are on two sides and even.
+            let isOdd = (edges.top + edges.bottom > 0 && edges.left + edges.right > 0) || abs(edges.top - edges.bottom) > 8 || abs(edges.left - edges.right) > 8
+            guard work.isOn || isOdd, edges != .none, let part = cut(pixels, pixelSize, by: edges), let result = copy(of: sample, with: part) else { return nil }
+            work.hasCut = true
+            return result
         }
     }
 
@@ -84,7 +90,7 @@ final class FrameCropper: @unchecked Sendable {
         let width = CVPixelBufferGetWidth(pixels), height = CVPixelBufferGetHeight(pixels), old = work.bars.edges
         if width != work.width || height != work.height {
             (work.width, work.height, work.bars, work.looks) = (width, height, BlackBars(), 0)
-        } else if work.lastLook.isValid, abs((time - work.lastLook).seconds) < 0.5 {
+        } else if work.lastLook.isValid, work.looks > 24, abs((time - work.lastLook).seconds) < 0.5 {
             return
         }
         guard CVPixelBufferLockBaseAddress(pixels, .readOnly) == kCVReturnSuccess else { return }
@@ -97,8 +103,7 @@ final class FrameCropper: @unchecked Sendable {
         let new = work.bars.edges
         guard new != old else { return }
         AppLog.write("Player: black bars in the \(width)×\(height) video: top \(new.top), bottom \(new.bottom), left \(new.left), right \(new.right)")
-        let (x, y) = (1 / CGFloat(width), 1 / CGFloat(height))
-        onBars(UIEdgeInsets(top: CGFloat(new.top) * y, left: CGFloat(new.left) * x, bottom: CGFloat(new.bottom) * y, right: CGFloat(new.right) * x))
+        onPicture(CGSize(width: 1 - CGFloat(new.left + new.right) / CGFloat(width), height: 1 - CGFloat(new.top + new.bottom) / CGFloat(height)))
     }
 
     /// A smaller frame with only the picture. The pixels are copied as they are, so HDR and Dolby Vision stay the same.
@@ -111,7 +116,7 @@ final class FrameCropper: @unchecked Sendable {
             ]
             (work.pool, work.poolSize) = (nil, size)
             CVPixelBufferPoolCreate(nil, nil, attributes as CFDictionary, &work.pool)
-            AppLog.write("Player: PiP gets \(size.width)×\(size.height) frames\(work.pool == nil ? ", but there is no memory for them" : "")")
+            AppLog.write("Player: cut to \(size.width)×\(size.height) frames\(work.pool == nil ? ", but there is no memory for them" : "")")
         }
         var result: CVPixelBuffer?
         guard let pool = work.pool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &result) == kCVReturnSuccess, let result,

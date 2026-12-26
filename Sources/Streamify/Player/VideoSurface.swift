@@ -12,17 +12,17 @@ final class VideoSurface: UIView {
     var isInPiP = false { didSet { if !isInPiP, oldValue { setNeedsLayout() } } }
     /// Cuts off what is outside of the area for the video.
     private let crop = UIView()
-    /// The whole video. Zooming only scales it, so the video layer itself never changes.
+    /// The video without its black bars, as large as in the normal view. Pinching only scales it.
     private let picture = UIView()
-    /// Black bars inside the video, as parts of its width and height.
-    private var bars = UIEdgeInsets.zero
+    /// How much of the width and height of the video is picture, and not a black bar.
+    private var part = CGSize(width: 1, height: 1)
     private var isFilling = false
     /// How far the fingers have pulled, while they do.
     private var pinched: CGFloat?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        cropper = FrameCropper(videoLayer) { [weak self] bars in DispatchQueue.main.async { self?.found(bars) } }
+        cropper = FrameCropper(videoLayer) { [weak self] part in DispatchQueue.main.async { self?.found(part) } }
         backgroundColor = .black
         clipsToBounds = true
         videoLayer.backgroundColor = UIColor.black.cgColor
@@ -49,27 +49,32 @@ final class VideoSurface: UIView {
         picture.bounds = CGRect(origin: .zero, size: fit.size)
         videoLayer.contentsScale = window?.screen.nativeScale ?? UIScreen.main.nativeScale
         videoLayer.frame = picture.bounds
-        // Here the layer has the exact shape of the video. The window of picture in picture is only close to it,
-        // and fitting the video into that would leave black lines.
+        // The layer has the shape of the picture, so filling it leaves out the bars. That way it looks the same with frames
+        // that still have them and with ones that don't, and the window of picture in picture gets this shape too.
         videoLayer.videoGravity = aspect > 0 ? .resizeAspectFill : .resizeAspect
         CATransaction.commit()
-        place(isFilling ? fit.full : fit.normal, fit)
+        place(isFilling ? fit.full : 1, fit)
     }
 
     var isReady: Bool { window != nil && bounds.width > bounds.height && bounds.height > 2 }
 
     // Size
 
-    private func found(_ new: UIEdgeInsets) {
-        bars = new
-        if !isInPiP, pinched == nil { settle() }
+    private func found(_ new: CGSize) {
+        let old = picture.frame.width / part.width
+        part = new
+        guard !isInPiP, pinched == nil, old > 0 else { return setNeedsLayout() }
+        arrange()
+        // Starts at the size it had, and grows from there.
+        place(old * part.width / picture.bounds.width, fit)
+        settle()
     }
 
     /// Follows the fingers. Past both ends it still gives way a little.
     func pinch(by scale: CGFloat) {
-        let fit = fit, zoom = (isFilling ? fit.full : fit.normal) * scale
+        let fit = fit, zoom = (isFilling ? fit.full : 1) * scale
         pinched = scale
-        let end = min(max(zoom, fit.normal), fit.full)
+        let end = min(max(zoom, 1), fit.full)
         place(end * pow(zoom / end, 0.2), fit)
     }
 
@@ -85,42 +90,34 @@ final class VideoSurface: UIView {
         let fit = fit, options: UIView.AnimationOptions = [.allowUserInteraction, .beginFromCurrentState]
         let isCalm = UIAccessibility.isReduceMotionEnabled
         UIView.animate(withDuration: isCalm ? 0.2 : 0.45, delay: 0, usingSpringWithDamping: isCalm ? 1 : 0.8, initialSpringVelocity: 0, options: options) {
-            self.place(self.isFilling ? fit.full : fit.normal, fit)
+            self.place(self.isFilling ? fit.full : 1, fit)
         }
     }
 
     private struct Fit {
         /// Where nothing is hidden by the notch or the round corners.
         let area: CGRect
-        /// The whole video inside of the area, with its bars.
+        /// The picture inside of the area, without its bars.
         let size: CGSize
-        /// The zoom that makes the picture without its bars just fit into the area, and the one that fills the whole screen with it.
-        let normal: CGFloat, full: CGFloat
+        /// The zoom that fills the whole screen with it.
+        let full: CGFloat
     }
 
     private var fit: Fit {
         // Reaches a few points into the rounded corners, which looks better than a tight frame.
         let sides = max(safeAreaInsets.left, safeAreaInsets.right)
         let area = sides >= 20 ? bounds.insetBy(dx: sides - 4, dy: max(0, safeAreaInsets.bottom / 2 - 4)) : bounds
-        guard area.width > 0, area.height > 0 else { return Fit(area: bounds, size: bounds.size, normal: 1, full: 1) }
-        let aspect = aspect > 0 ? aspect : area.width / area.height
+        guard area.width > 0, area.height > 0 else { return Fit(area: bounds, size: bounds.size, full: 1) }
+        let aspect = aspect > 0 ? aspect * part.width / part.height : area.width / area.height
         let size = CGSize(width: min(area.width, area.height * aspect), height: min(area.height, area.width / aspect))
-        let width = size.width * (1 - bars.left - bars.right), height = size.height * (1 - bars.top - bars.bottom)
-        return Fit(
-            area: area, size: size,
-            normal: min(area.width / width, area.height / height), full: max(bounds.width / width, bounds.height / height)
-        )
+        return Fit(area: area, size: size, full: max(bounds.width / size.width, bounds.height / size.height))
     }
 
     private func place(_ zoom: CGFloat, _ fit: Fit) {
-        // The area grows to the edges of the screen together with the video.
-        let part = fit.full > fit.normal ? min(max((zoom - fit.normal) / (fit.full - fit.normal), 0), 1) : 0
+        // The area grows to the edges of the screen together with the picture.
+        let part = fit.full > 1 ? min(max((zoom - 1) / (fit.full - 1), 0), 1) : 0
         crop.frame = fit.area.insetBy(dx: (bounds.minX - fit.area.minX) * part, dy: (bounds.minY - fit.area.minY) * part)
-        // Bars can be larger on one side, and the picture between them belongs in the middle.
-        picture.center = CGPoint(
-            x: crop.bounds.midX + (bars.right - bars.left) / 2 * fit.size.width * zoom,
-            y: crop.bounds.midY + (bars.bottom - bars.top) / 2 * fit.size.height * zoom
-        )
+        picture.center = CGPoint(x: crop.bounds.midX, y: crop.bounds.midY)
         picture.transform = CGAffineTransform(scaleX: zoom, y: zoom)
     }
 
