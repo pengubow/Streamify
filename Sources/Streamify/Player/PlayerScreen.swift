@@ -16,8 +16,11 @@ struct PlayerScreen: View {
     @State private var backPresses = 0
     @State private var forwardPresses = 0
     @State private var showsSpinner = true
-    @State private var brightness: Double?
+    @State private var brightness = Double(UIScreen.main.brightness)
     @State private var brightnessAtStart: Double?
+    @State private var isChangingBrightness = false
+    /// Goes back to false by itself, also when iOS takes the finger over because the app is left with a swipe.
+    @GestureState private var isSliding = false
     @Environment(\.accessibilityVoiceOverEnabled) private var hasVoiceOver
 
     var body: some View {
@@ -27,12 +30,12 @@ struct PlayerScreen: View {
             if case .failed(let text) = session.phase {
                 failure(text)
             } else {
-                controls.opacity(isShowingControls && !isPanelOpen ? 1 : 0).allowsHitTesting(isShowingControls && !isPanelOpen)
+                controls.opacity(areControlsVisible ? 1 : 0).allowsHitTesting(areControlsVisible)
                 if showsSpinner, !isShowingControls || isPanelOpen { ProgressView().controlSize(.large).tint(.white).allowsHitTesting(false) }
                 offer
                 panel
             }
-            if let brightness { BrightnessBar(value: brightness).transition(.opacity) }
+            BrightnessBar(value: brightness).opacity(isChangingBrightness || areControlsVisible ? 1 : 0)
         }
         .foregroundStyle(.white)
         .tint(.white)
@@ -41,11 +44,24 @@ struct PlayerScreen: View {
         .onDisappear { hiding?.cancel() }
         .onChange(of: session.isPlaying) { _ in showControls() }
         .onChange(of: session.episode) { _ in showControls() }
+        .onChange(of: isSliding) { isSliding in
+            guard !isSliding else { return }
+            brightnessAtStart = nil
+            withAnimation(.easeOut(duration: 0.3).delay(0.5)) { isChangingBrightness = false }
+        }
+        // It can also be changed in Control Center, or while the app is away.
+        .onReceive(NotificationCenter.default.publisher(for: UIScreen.brightnessDidChangeNotification)) { _ in readBrightness() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in readBrightness() }
         .task(id: session.isLoading) {
             // Most skips are done before anyone needs to see a spinner.
             if session.isLoading { try? await Task.sleep(nanoseconds: 400_000_000) }
             if !Task.isCancelled { showsSpinner = session.isLoading }
         }
+    }
+
+    private var areControlsVisible: Bool {
+        if case .failed = session.phase { return false }
+        return isShowingControls && !isPanelOpen
     }
 
     // Touches
@@ -74,19 +90,24 @@ struct PlayerScreen: View {
 
     private var brightnessDrag: some Gesture {
         DragGesture(minimumDistance: 14)
+            .updating($isSliding) { _, isSliding, _ in isSliding = true }
             .onChanged { value in
                 if brightnessAtStart == nil {
-                    guard abs(value.translation.height) > abs(value.translation.width) else { return }
+                    // Swipes from the top and bottom edge belong to iOS, like the one for leaving the app.
+                    let height = UIScreen.main.bounds.height, start = value.startLocation.y
+                    guard abs(value.translation.height) > abs(value.translation.width), start > 30, start < height - 30 else { return }
                     brightnessAtStart = UIScreen.main.brightness
+                    withAnimation(.quick) { isChangingBrightness = true }
                 }
                 let level = min(max((brightnessAtStart ?? 0.5) - value.translation.height / 260, 0), 1)
                 UIScreen.main.brightness = level
                 withAnimation(.quick) { brightness = level }
             }
-            .onEnded { _ in
-                brightnessAtStart = nil
-                withAnimation(.easeOut(duration: 0.3).delay(0.5)) { brightness = nil }
-            }
+    }
+
+    private func readBrightness() {
+        guard brightnessAtStart == nil else { return }
+        withAnimation(.quick) { brightness = UIScreen.main.brightness }
     }
 
     private func skip(_ seconds: Double) {
