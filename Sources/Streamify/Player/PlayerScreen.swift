@@ -18,7 +18,6 @@ struct PlayerScreen: View {
     @State private var showsSpinner = true
     @State private var brightness = Double(UIScreen.main.brightness)
     @State private var brightnessAtStart: Double?
-    @State private var isChangingBrightness = false
     /// Goes back to false by itself, also when iOS takes the finger over because the app is left with a swipe.
     @GestureState private var isSliding = false
     @Environment(\.accessibilityVoiceOverEnabled) private var hasVoiceOver
@@ -35,7 +34,6 @@ struct PlayerScreen: View {
                 offer
                 panel
             }
-            BrightnessBar(value: brightness).opacity(isChangingBrightness || areControlsVisible ? 1 : 0)
         }
         .foregroundStyle(.white)
         .tint(.white)
@@ -45,9 +43,9 @@ struct PlayerScreen: View {
         .onChange(of: session.isPlaying) { _ in showControls() }
         .onChange(of: session.episode) { _ in showControls() }
         .onChange(of: isSliding) { isSliding in
-            guard !isSliding else { return }
+            guard !isSliding, brightnessAtStart != nil else { return }
             brightnessAtStart = nil
-            withAnimation(.easeOut(duration: 0.3).delay(0.5)) { isChangingBrightness = false }
+            showControls()
         }
         // It can also be changed in Control Center, or while the app is away.
         .onReceive(NotificationCenter.default.publisher(for: UIScreen.brightnessDidChangeNotification)) { _ in readBrightness() }
@@ -59,10 +57,7 @@ struct PlayerScreen: View {
         }
     }
 
-    private var areControlsVisible: Bool {
-        if case .failed = session.phase { return false }
-        return isShowingControls && !isPanelOpen
-    }
+    private var areControlsVisible: Bool { isShowingControls && !isPanelOpen }
 
     // Touches
 
@@ -97,7 +92,9 @@ struct PlayerScreen: View {
                     let height = UIScreen.main.bounds.height, start = value.startLocation.y
                     guard abs(value.translation.height) > abs(value.translation.width), start > 30, start < height - 30 else { return }
                     brightnessAtStart = UIScreen.main.brightness
-                    withAnimation(.quick) { isChangingBrightness = true }
+                    // The slider is one of the controls, so they all stay until the finger is gone.
+                    if isPanelOpen { closePanel() } else { showControls() }
+                    hiding?.cancel()
                 }
                 let level = min(max((brightnessAtStart ?? 0.5) - value.translation.height / 260, 0), 1)
                 UIScreen.main.brightness = level
@@ -149,6 +146,7 @@ struct PlayerScreen: View {
             ], startPoint: .top, endPoint: .bottom)
             .ignoresSafeArea()
             .allowsHitTesting(false)
+            BrightnessBar(value: brightness)
             middle
             VStack {
                 top

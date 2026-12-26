@@ -53,6 +53,9 @@ final class VideoEngine: NSObject {
         case returning(wasPlaying: Bool)
     }
     private var absence = Absence.none
+    /// The place to come back to. Without video, mpv takes the time from the sound, and while that is paused
+    /// in the background, it runs ahead by what the device still has.
+    private var heldPosition: Double?
     private var returnCheck: Task<Void, Never>?
     /// iOS switches the sound of a sleeping app off without telling it. mpv would go on with a dead output,
     /// and the picture waits for the sound, so nothing would move.
@@ -89,6 +92,7 @@ final class VideoEngine: NSObject {
         pending = (address, start, languages)
         hasStarted = false
         hasSoundRunDry = false
+        heldPosition = nil
         (gamma, primaries, peak, dolbyProfile, range) = ("", "", 0, 0, nil)
         (width, height) = (0, 0)
         seekTarget = nil
@@ -177,7 +181,10 @@ final class VideoEngine: NSObject {
     // Controls
 
     func play() {
-        if case .away = absence { absence = .away(wasPlaying: true) }
+        if case .away = absence {
+            absence = .away(wasPlaying: true)
+            heldPosition = nil
+        }
         if case .returning = absence { absence = .returning(wasPlaying: true) } else {
             restoreSound()
             mpv?.set("pause", "no")
@@ -189,7 +196,10 @@ final class VideoEngine: NSObject {
     }
 
     func pause() {
-        if case .away = absence { absence = .away(wasPlaying: false) }
+        if case .away = absence {
+            absence = .away(wasPlaying: false)
+            heldPosition = state.position
+        }
         if case .returning = absence { absence = .returning(wasPlaying: false) }
         mpv?.set("pause", "yes")
         state.isPlaying = false
@@ -241,7 +251,7 @@ final class VideoEngine: NSObject {
             case .flag("seeking", let value): isSeeking = value
             case .flag("eof-reached", let value): next.hasEnded = value && hasStarted
             case .number("duration", let value): next.duration = max(0, value)
-            case .number("time-pos", let value): if !isSeeking, hasArrived(value) { next.position = max(0, value) }
+            case .number("time-pos", let value): if !isSeeking, heldPosition == nil, hasArrived(value) { next.position = max(0, value) }
             case .number("demuxer-cache-time", let value): next.bufferedTo = max(0, value)
             case .number("track-list/count", _), .text("aid", _), .text("sid", _): hasNewTracks = true
             case .number("video-params/aspect", let value): surface.aspect = value
@@ -354,6 +364,7 @@ final class VideoEngine: NSObject {
         let wasPlaying: Bool
         if case .returning(let value) = absence { wasPlaying = value } else { wasPlaying = state.isPlaying }
         absence = .away(wasPlaying: wasPlaying)
+        heldPosition = state.position
         mpv?.set("pause", "yes")
         mpv?.set("vid", "no")
     }
@@ -368,7 +379,8 @@ final class VideoEngine: NSObject {
         isSeeking = true
         mpv.set("vid", "auto")
         // An exact seek decodes from the previous keyframe, so the first frame shown is the right one.
-        mpv.command("seek", String(format: "%.3f", state.position), "absolute+exact")
+        mpv.command("seek", String(format: "%.3f", heldPosition ?? state.position), "absolute+exact")
+        heldPosition = nil
         updateLoading()
         returnCheck = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 6_000_000_000)
