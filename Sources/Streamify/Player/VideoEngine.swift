@@ -75,8 +75,10 @@ final class VideoEngine: NSObject {
             (UIApplication.willEnterForegroundNotification, { $0.comeBack() }),
             (UIApplication.didBecomeActiveNotification, { engine in
                 engine.comeBack()
-                // A paused video leaves the sound to other apps until it is played.
-                if engine.state.isPlaying { engine.restoreSound() }
+                // Everything is ready before play is pressed. Only music from another app may go on until then.
+                if engine.state.isPlaying || !AVAudioSession.sharedInstance().isOtherAudioPlaying {
+                    _ = engine.renewSound(thenPlay: engine.state.isPlaying)
+                }
             })
         ] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -185,8 +187,9 @@ final class VideoEngine: NSObject {
             absence = .away(wasPlaying: true)
             heldPosition = nil
         }
-        if case .returning = absence { absence = .returning(wasPlaying: true) } else {
-            restoreSound()
+        if case .returning = absence {
+            absence = .returning(wasPlaying: true)
+        } else if !renewSound(thenPlay: true) {
             mpv?.set("pause", "no")
         }
         if state.hasEnded { seek(to: 0) }
@@ -211,6 +214,7 @@ final class VideoEngine: NSObject {
     func seek(to seconds: Double) {
         let end = state.duration > 1 ? state.duration - 0.5 : .infinity
         let target = min(max(0, seconds), end)
+        movementCheck?.cancel()
         isSeeking = true
         state.hasEnded = false
         state.position = target
@@ -324,22 +328,24 @@ final class VideoEngine: NSObject {
     /// Call when iOS gives the sound to something else, like a call or another app.
     func soundWasTaken() { mayHaveLostSound = true }
 
-    private func restoreSound() {
-        guard mayHaveLostSound, let mpv else { return }
+    /// Makes a new sound output when the old one may be dead. Returns true when it did, and then playing goes on by itself.
+    private func renewSound(thenPlay: Bool) -> Bool {
+        guard mayHaveLostSound, let mpv else { return false }
         guard UIApplication.shared.applicationState != .background else {
             // A new output would let go of the sound first, and iOS might not give it back in the background.
             do { try AVAudioSession.sharedInstance().setActive(true) } catch { AppLog.write("Player: no sound in the background: \(error.localizedDescription)") }
-            return
+            return false
         }
         mayHaveLostSound = false
         AppLog.write("Player: new sound output")
         // mpv switches the sound of the app on again when it makes the new one.
         mpv.command("ao-reload")
-        // That drops the sound it had read ahead. Without going back to it, the picture would start in silence.
-        mpv.command("seek", "0", "relative+exact")
+        // That drops the sound it had read ahead, so it has to be read again.
+        prepare(at: state.position, thenPlay: thenPlay)
+        return true
     }
 
-    /// Notices when nothing moves after pressing play, and tries a new sound output once.
+    /// Notices when nothing moves after pressing play, and tries a new sound output.
     private func checkMovement() {
         movementCheck?.cancel()
         let start = state.position
@@ -349,7 +355,7 @@ final class VideoEngine: NSObject {
                   !self.isSeeking, !self.isWaitingForData, abs(self.state.position - start) < 1 else { return }
             AppLog.write("Player: nothing moves after pressing play")
             self.mayHaveLostSound = true
-            self.restoreSound()
+            _ = self.renewSound(thenPlay: true)
         }
     }
 
@@ -357,7 +363,7 @@ final class VideoEngine: NSObject {
 
     /// iOS takes the video decoder away in the background, so video is switched off and only sound could go on.
     private func leave() {
-        if !isPiPActive || !state.isPlaying { mayHaveLostSound = true }
+        if !(isPiPActive || isPiPBusy) || !state.isPlaying { mayHaveLostSound = true }
         guard mpv != nil, !isPiPActive, !isPiPBusy else { return }
         if case .away = absence { return }
         returnCheck?.cancel()
@@ -373,14 +379,21 @@ final class VideoEngine: NSObject {
     private func comeBack() {
         loadIfPossible()
         guard let mpv, case .away(let wasPlaying) = absence else { return }
-        absence = .returning(wasPlaying: wasPlaying)
-        mpv.set("pause", "yes")
         if surface.needsFlush { surface.videoLayer.flush() }
-        isSeeking = true
+        mpv.set("pause", "yes")
         mpv.set("vid", "auto")
-        // An exact seek decodes from the previous keyframe, so the first frame shown is the right one.
-        mpv.command("seek", String(format: "%.3f", heldPosition ?? state.position), "absolute+exact")
+        prepare(at: heldPosition ?? state.position, thenPlay: wasPlaying)
         heldPosition = nil
+    }
+
+    /// Gets picture and sound ready at one spot while paused, so that they start together and without a jump.
+    private func prepare(at position: Double, thenPlay: Bool) {
+        returnCheck?.cancel()
+        absence = .returning(wasPlaying: thenPlay)
+        isSeeking = true
+        mpv?.set("pause", "yes")
+        // An exact seek decodes from the previous keyframe, so the first frame shown is the right one.
+        mpv?.command("seek", String(format: "%.3f", position), "absolute+exact")
         updateLoading()
         returnCheck = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 6_000_000_000)
@@ -437,6 +450,8 @@ final class VideoEngine: NSObject {
 extension VideoEngine: @preconcurrency AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
         isPiPBusy = true
+        // It goes on playing, so the app won't be asleep.
+        if state.isPlaying { mayHaveLostSound = false }
         onPiP?(true)
         // iOS may have announced the background first.
         comeBack()
@@ -444,8 +459,6 @@ extension VideoEngine: @preconcurrency AVPictureInPictureControllerDelegate {
 
     func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
         isPiPBusy = false
-        // It went on playing, so the app was never asleep.
-        if state.isPlaying { mayHaveLostSound = false }
     }
 
     func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
