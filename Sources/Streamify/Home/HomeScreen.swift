@@ -2,12 +2,6 @@ import Combine
 import StreamifyCore
 import SwiftUI
 
-/// The screen holds this without observing it, so scrolling only redraws the gradient.
-@MainActor
-private final class ScrollPosition: ObservableObject {
-    @Published var offset: CGFloat = 0
-}
-
 struct HomeScreen: View {
     @ObservedObject var model: HomeModel
     @EnvironmentObject private var services: AppServices
@@ -58,7 +52,7 @@ struct HomeScreen: View {
                 .scrollMarker(in: space)
             }
             .onScroll(in: space) { offset in
-                if abs(scroll.offset - offset) > 0.5, offset < 1200 || scroll.offset < 1200 { scroll.offset = max(0, offset) }
+                scroll.move(to: offset)
                 // The bar changes as one animation of its own, however fast the finger moves.
                 if (offset > 22) != isCompact { withAnimation(.bar) { isCompact = offset > 22 } }
             }
@@ -87,8 +81,7 @@ private struct Backdrop: View {
 
     /// Fades out between 240 and 940 points, slowly at both ends.
     private var fade: Double {
-        let x = min(max((scroll.offset - 240) / 700, 0), 1)
-        return 1 - x * x * x * (x * (x * 6 - 15) + 10)
+        1 - eased((scroll.offset - 240) / 700)
     }
 }
 
@@ -220,21 +213,5 @@ private struct HomeBarAndSearch: View {
             if (offset > 4) != isScrolled { withAnimation(.quick) { isScrolled = offset > 4 } }
         }
         .hidesKeyboardOnScroll()
-    }
-}
-
-/// Blurred gray with a hint of the artwork's colour.
-private struct GrayBar: View {
-    let tint: UIColor?
-
-    var body: some View {
-        BarBlur(tint: color.opacity(0.58))
-    }
-
-    private var color: Color {
-        var red: CGFloat = 0.16, green: CGFloat = 0.16, blue: CGFloat = 0.16, alpha: CGFloat = 1
-        tint?.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
-        func mix(_ value: CGFloat) -> Double { 0.16 + (value - 0.16) * 0.16 }
-        return Color(red: mix(red), green: mix(green), blue: mix(blue))
     }
 }

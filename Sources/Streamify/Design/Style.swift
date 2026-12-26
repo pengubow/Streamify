@@ -224,6 +224,39 @@ struct BarBlur: View {
     }
 }
 
+/// Blurred gray with a hint of the artwork's colour.
+struct GrayBar: View {
+    let tint: UIColor?
+
+    var body: some View {
+        BarBlur(tint: color.opacity(0.58))
+    }
+
+    private var color: Color {
+        var red: CGFloat = 0.16, green: CGFloat = 0.16, blue: CGFloat = 0.16, alpha: CGFloat = 1
+        tint?.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        func mix(_ value: CGFloat) -> Double { 0.16 + (value - 0.16) * 0.16 }
+        return Color(red: mix(red), green: mix(green), blue: mix(blue))
+    }
+}
+
+/// A screen holds this without observing it, so scrolling only redraws what moves along.
+@MainActor
+final class ScrollPosition: ObservableObject {
+    @Published private(set) var offset: CGFloat = 0
+
+    /// Further down, nothing depends on it any more.
+    func move(to new: CGFloat) {
+        if abs(offset - new) > 0.5, new < 1200 || offset < 1200 { offset = max(0, new) }
+    }
+}
+
+/// From 0 to 1, slowly at both ends.
+func eased(_ value: CGFloat) -> CGFloat {
+    let x = min(max(value, 0), 1)
+    return x * x * x * (x * (x * 6 - 15) + 10)
+}
+
 struct Message: View {
     let icon: String
     let text: String

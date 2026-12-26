@@ -31,7 +31,12 @@ private struct TitlePage: View {
     @State private var tab = Tab.episodes
     @State private var isDescriptionOpen = false
     @State private var hasScrolled = false
+    @State private var scroll = ScrollPosition()
+    @State private var logoSize = CGSize(width: 290, height: TitleLogo.height)
+    /// While it moves into the bar and stays there, the bar draws the logo.
+    @State private var isLogoInBar = false
     private let onPick: (Title) -> Void
+    private let space = "title"
 
     init(title: Title, start: MediaRef?, state: CardState, services: AppServices, onPick: @escaping (Title) -> Void) {
         self.state = state
@@ -44,16 +49,26 @@ private struct TitlePage: View {
             ScrollView(showsIndicators: false) {
                 LazyVStack(spacing: 0) {
                     artwork
-                    details.padding(.horizontal, Metrics.edge).padding(.top, -120)
+                    details.padding(.horizontal, Metrics.edge).padding(.top, -CardBar.overlap)
                     lists.padding(.top, 22).modifier(Appearing(isShown: state.isOpen, delay: 0.14))
                 }
                 .padding(.bottom, 90)
                 .background(alignment: .top) { ArtworkGradient(color: tint.color) }
+                .scrollMarker(in: space)
             }
+            .onScroll(in: space) { scroll.move(to: $0) }
             .onChange(of: model.episodes) { list in scrollToStart(list, reader) }
         }
+        .overlay {
+            GeometryReader { proxy in
+                CardBar(
+                    scroll: scroll, title: model.title, tint: tint.color, isOpen: state.isOpen, top: max(state.top, 20),
+                    logoEnd: proxy.size.width * CardBar.artworkHeight - CardBar.overlap + TitleLogo.height, logoSize: logoSize, isLogoInBar: $isLogoInBar
+                )
+            }
+        }
         .overlay(alignment: .topTrailing) {
-            CircleButton(icon: "xmark", label: "Close", size: 44, iconSize: 16) { state.close() }
+            CircleButton(icon: "xmark", label: "Close", size: CardBar.buttonSize, iconSize: 16) { state.close() }
                 .padding(.trailing, Metrics.edge)
                 .padding(.top, max(state.top, 20) + 4)
                 .modifier(Appearing(isShown: state.isOpen))
@@ -68,7 +83,7 @@ private struct TitlePage: View {
 
     private var artwork: some View {
         Color.clear
-            .aspectRatio(1 / 1.2, contentMode: .fit)
+            .aspectRatio(1 / CardBar.artworkHeight, contentMode: .fit)
             .overlay(alignment: .top) {
                 GeometryReader { LargeArtwork(title: model.title).frame(width: $0.size.width, height: $0.size.width / HomeModel.Featured.ratio) }
             }
@@ -78,7 +93,9 @@ private struct TitlePage: View {
 
     private var details: some View {
         VStack(spacing: 14) {
-            TitleLogo(title: model.title, fontSize: 32).modifier(Appearing(isShown: state.isOpen))
+            TitleLogo(title: model.title, fontSize: 32) { logoSize = $0 }
+                .opacity(isLogoInBar ? 0 : 1)
+                .modifier(Appearing(isShown: state.isOpen))
             Text(model.title.summary(seasons: model.seasons.filter { $0.number > 0 }.count))
                 .font(.system(size: 15, weight: .medium)).foregroundStyle(.white.opacity(0.82)).frame(height: 20)
                 .modifier(Appearing(isShown: state.isOpen))
@@ -179,6 +196,56 @@ private struct TitlePage: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
             withAnimation(.easeInOut(duration: 0.45)) { reader.scrollTo(start.key, anchor: .center) }
         }
+    }
+}
+
+/// The bar next to the close button. The logo moves up with the page, gets smaller on the way and stays here.
+private struct CardBar: View {
+    /// The height of the artwork for a width of 1, and how far the logo reaches up into it.
+    static let artworkHeight: CGFloat = 1.2, overlap: CGFloat = 120
+    static let buttonSize: CGFloat = 44
+    /// How far below its place in the bar the logo starts to shrink.
+    private static let way: CGFloat = 140
+
+    @ObservedObject var scroll: ScrollPosition
+    let title: Title
+    let tint: UIColor?
+    let isOpen: Bool
+    /// The height of the status bar.
+    let top: CGFloat
+    /// The lower edge of the logo on the page before scrolling.
+    let logoEnd: CGFloat
+    let logoSize: CGSize
+    @Binding var isLogoInBar: Bool
+    @State private var isFilled = false
+
+    var body: some View {
+        let small = min(1, 200 / max(logoSize.width, 1), 32 / max(logoSize.height, 1))
+        let place = top + 4 + Self.buttonSize / 2 + logoSize.height * small / 2
+        let end = logoEnd - scroll.offset
+        // A name without a logo is too long to shrink, so a smaller one fades in.
+        let isMoving = title.logo != nil && !UIAccessibility.isReduceMotionEnabled
+        ZStack(alignment: .top) {
+            GrayBar(tint: tint).frame(height: top + Self.buttonSize + 12).opacity(isFilled ? 1 : 0).allowsHitTesting(isFilled)
+            if title.logo == nil {
+                Text(title.name).font(.system(size: 17, weight: .semibold)).lineLimit(1)
+                    .padding(.horizontal, Metrics.edge + Self.buttonSize + 10)
+                    .frame(height: Self.buttonSize).padding(.top, top + 4)
+                    .opacity(isFilled ? 1 : 0)
+            } else {
+                TitleLogo(title: title, fontSize: 32)
+                    .scaleEffect(isMoving ? 1 + (small - 1) * eased((place + Self.way - end) / Self.way) : small, anchor: .bottom)
+                    .offset(y: (isMoving ? max(end, place) : place) - TitleLogo.height)
+                    .opacity((isMoving ? isLogoInBar : isFilled) ? 1 : 0)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .top)
+        .opacity(isOpen ? 1 : 0)
+        .animation(.easeOut(duration: 0.12), value: isOpen)
+        .onChange(of: isMoving && end < place + Self.way) { isLogoInBar = $0 }
+        // Like on Home, the bar fades as one animation of its own, however fast the finger moves.
+        .onChange(of: end < top + Self.buttonSize + 36) { isBelow in withAnimation(.bar) { isFilled = isBelow } }
     }
 }
 

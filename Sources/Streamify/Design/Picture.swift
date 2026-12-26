@@ -202,9 +202,11 @@ struct Poster: View {
 /// The title's own lettering from TMDB, or its name when there is none.
 struct TitleLogo: View {
     static let length: CGFloat = 320
+    static let height: CGFloat = 92
     let title: Title
-    var height: CGFloat = 92
     var fontSize: CGFloat = 34
+    /// Tells how large the lettering itself is, inside of its frame.
+    var onSize: (CGSize) -> Void = { _ in }
 
     var body: some View {
         Picture(artwork: title.logo, size: .logo, length: Self.length, fits: true) {
@@ -214,8 +216,11 @@ struct TitleLogo: View {
                 .lineLimit(3)
                 .minimumScaleFactor(0.6)
         }
+        .background(GeometryReader { proxy in
+            Color.clear.onAppear { onSize(proxy.size) }.onChange(of: proxy.size) { onSize($0) }
+        })
         .frame(maxWidth: 290)
-        .frame(height: height, alignment: .bottom)
+        .frame(height: Self.height, alignment: .bottom)
         .shadow(color: .black.opacity(0.35), radius: 10)
         .accessibilityElement()
         .accessibilityLabel(title.name)
